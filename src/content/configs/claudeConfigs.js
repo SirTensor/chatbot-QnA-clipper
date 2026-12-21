@@ -1,8 +1,8 @@
-// claudeConfig.js (v20 - Quietly skip pending response containers)
+// Claude conversations and share pages.
 
 (function() {
   // Initialization check to prevent re-running the script if already loaded
-  if (window.claudeConfig && window.claudeConfig.version >= 20) {
+  if (window.claudeConfig && window.claudeConfig.version >= 25) {
     // console.log("Claude config already initialized (v" + window.claudeConfig.version + "), skipping.");
     return;
   }
@@ -25,6 +25,8 @@
    */
   function isThinkingBlock(element) {
     if (!element || element.tagName.toLowerCase() !== 'div') return false;
+
+    if (element.matches('[data-testid="TurnStatus"]')) return true;
 
     // Check for the characteristic classes of thinking blocks:
     // They have font-ui, border-0.5, border-border-300, rounded-lg classes
@@ -71,20 +73,6 @@
   }
 
   /**
-   * Converts del (strikethrough) elements to markdown syntax within the given element
-   * Must be called on a cloned element before htmlToMarkdown processing
-   * @param {HTMLElement} element - The cloned element to process (will be modified in place)
-   */
-  function convertDelToMarkdown(element) {
-    const delElements = element.querySelectorAll('del');
-    delElements.forEach(delEl => {
-      const delText = delEl.textContent;
-      const replacement = document.createTextNode(`~~${delText}~~`);
-      delEl.parentNode.replaceChild(replacement, delEl);
-    });
-  }
-
-  /**
    * Claude assistant markdown headings render one level deeper in the DOM, with level 6 saturated.
    * Normalize extracted markdown headings back to authored depth using line context:
    * h2-h5 -> h1-h4, and consecutive rendered h6 lines map to h5 then h6.
@@ -97,7 +85,15 @@
     const lines = markdown.split('\n');
     let lastNormalizedHeadingLevel = state.lastNormalizedHeadingLevel ?? null;
 
+    let fenceLength = 0;
     const normalizedLines = lines.map((line) => {
+      // Quoted and nested code is already wrapped in Markdown at this point.
+      const fence = line.match(/^(?:>\s*)*\s*(`{3,})(.*)$/);
+      if (fence || fenceLength) {
+        if (!fenceLength) fenceLength = fence[1].length;
+        else if (fence && fence[1].length >= fenceLength && !fence[2].trim()) fenceLength = 0;
+        return line;
+      }
       const headingMatch = line.match(/^((?:>\s*)*)(#{2,6})(\s+.*)$/);
       if (!headingMatch) {
         return line;
@@ -130,6 +126,7 @@
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
     const selectors = window.claudeConfig?.selectors;
     if (!selectors) return false; // Config not loaded yet
+    if (element.classList.contains('sr-only')) return true;
     const tagNameLower = element.tagName.toLowerCase();
 
     // Skip top-level elements handled by dedicated functions
@@ -172,15 +169,6 @@
     };
   }
 
-  function getUrlLogInfo(url) {
-    const value = String(url || '');
-    const schemeMatch = value.match(/^([a-z][a-z0-9+.-]*):/i);
-    return {
-      scheme: schemeMatch ? schemeMatch[1].toLowerCase() : 'relative',
-      length: value.length
-    };
-  }
-
   /**
    * Processes <li> elements within a <ul> or <ol> list.
    * @param {HTMLElement} el - The <ul> or <ol> element.
@@ -209,7 +197,7 @@
       // lists, quotes, code and tables after all ordinary text in the item.
       const hasMixedBlocks = Array.from(li.children).some(child =>
         child.matches('ul, ol, blockquote, pre, table') ||
-        (child.tagName === 'DIV' && child.querySelector('pre.code-block__code, :scope > table')));
+        (child.tagName === 'DIV' && (getCodePre(child) || child.querySelector(':scope > table'))));
       if (hasMixedBlocks) {
         const marker = listType === 'ul' ? '-' : `${startNum + itemIndex}.`;
         const itemLines = [];
@@ -222,7 +210,7 @@
           parts.forEach(line => itemLines.push(`${continuation}${line}`));
         };
         const flushInline = () => {
-          convertDelToMarkdown(inlineBuffer);
+
           appendBlock(QAClipper.Utils.htmlToMarkdown(inlineBuffer, { skipElementCheck: shouldSkipElement }));
           inlineBuffer = document.createElement('span');
         };
@@ -239,16 +227,14 @@
             if (nested) itemLines.push(nested);
           } else if (tag === 'blockquote') {
             appendBlock(processBlockquote(node, 0));
-          } else if (tag === 'pre' || (tag === 'div' && node.querySelector('pre.code-block__code'))) {
+          } else if (getCodePre(node)) {
             const code = processCodeBlock(node);
-            if (code?.type === 'code_block') appendBlock('```' + (code.language || '') + '\n' + code.content + '\n```');
+            if (code?.type === 'code_block') appendBlock(codeMarkdown(code));
             else if (code?.content) appendBlock(code.content);
           } else if (tag === 'table' || (tag === 'div' && node.querySelector(':scope > table'))) {
             appendBlock(processTableToMarkdown(tag === 'table' ? node : node.querySelector(':scope > table'))?.content);
           } else {
-            const clone = node.cloneNode(true);
-            convertDelToMarkdown(clone);
-            appendBlock(QAClipper.Utils.htmlToMarkdown(clone, { skipElementCheck: shouldSkipElement }));
+            appendBlock(QAClipper.Utils.htmlToMarkdown(node, { skipElementCheck: shouldSkipElement }));
           }
         });
         flushInline();
@@ -269,8 +255,7 @@
         codeBlocksInLi.forEach(codeBlockElement => {
           const codeItem = processCodeBlock(codeBlockElement);
           if (codeItem && codeItem.type === 'code_block') {
-            const languageSpec = codeItem.language ? `${codeItem.language}` : '';
-            codeBlocksContent += `\`\`\`${languageSpec}\n${codeItem.content}\n\`\`\``;
+            codeBlocksContent += codeMarkdown(codeItem);
           } else if (codeItem && codeItem.type === 'text') {
             // This handles table markdown output
             codeBlocksContent += `${codeItem.content}`;
@@ -345,8 +330,7 @@
       );
       blockquotesInClone.forEach(bq => liClone.removeChild(bq));
 
-      // Convert del (strikethrough) elements to markdown before processing
-      convertDelToMarkdown(liClone);
+
 
       // Get the markdown for the li content *without* the nested lists and blockquotes
       let itemMarkdown = QAClipper.Utils.htmlToMarkdown(liClone, {
@@ -446,6 +430,23 @@
     return lines.length > 0 ? lines.join('\n') : '';
   }
 
+  // Unhighlighted blocks use an unlabelled pre > code inside the copy widget.
+  // A generic ancestor containing code may have other prose and is not a block.
+  function getCodePre(element) {
+    if (element.tagName === 'PRE') return element;
+    if (element.tagName !== 'DIV') return null;
+    if (element.matches('[data-not-prose], [class~="group/copy"]')) {
+      // Syntax highlighting can insert a span between pre and code.
+      return element.querySelector('pre:has(code)');
+    }
+    return element.querySelector('pre.code-block__code');
+  }
+
+  function codeMarkdown(item) {
+    const fence = QAClipper.Utils.codeFence(item.content);
+    return `${fence}${item.language || ''}\n${item.content}\n${fence}`;
+  }
+
   /**
    * Processes code block elements (either <pre> or container <div> elements).
    * @param {HTMLElement} el - The container element (could be <pre> or <div>).
@@ -460,25 +461,10 @@
       return processTableToMarkdown(tableElement);
     }
     
-    // Check if this is the new div container structure
-    let preElement = null;
-    let codeElement = null;
-    let langIndicatorElement = null;
-    
-    if (el.tagName.toLowerCase() === 'div') {
-      // New structure: div container with pre.code-block__code inside
-      preElement = el.querySelector('pre.code-block__code');
-      if (preElement) {
-        codeElement = preElement.querySelector('code');
-        // Look for language indicator in the container div
-        langIndicatorElement = el.querySelector('div.text-text-500.font-small');
-      }
-    } else if (el.tagName.toLowerCase() === 'pre') {
-      // Old structure: direct pre element
-      preElement = el;
-      codeElement = el.querySelector(selectors.codeBlockContent) || el.querySelector('code');
-      langIndicatorElement = el.querySelector(selectors.codeBlockLangIndicator);
-    }
+    const preElement = getCodePre(el);
+    const codeElement = preElement?.querySelector(selectors.codeBlockContent) || preElement?.querySelector('code');
+    const langIndicatorElement = el.querySelector(el === preElement
+      ? selectors.codeBlockLangIndicator : 'div.text-text-500.font-small');
     
     // Extract code text
     const code = codeElement ? codeElement.textContent : '';
@@ -632,8 +618,14 @@
    * @param {HTMLElement} artifactCellEl - The artifact cell element (`div.artifact-block-cell`).
    * @returns {object|null} - An interactive_block content item with title and type.
    */
-  function processArtifactButton(artifactCellEl) { // Renamed parameter for clarity
+  function processArtifactButton(artifactCellEl) {
     const selectors = window.claudeConfig.selectors;
+    if (artifactCellEl.matches('[data-testid="artifact-card-open"]')) {
+      const title = artifactCellEl.textContent.trim();
+      const details = artifactCellEl.parentElement?.nextElementSibling;
+      const artifactType = details?.matches('.text-footnote') && details.textContent.trim();
+      return title ? { type: 'interactive_block', title, artifactType: artifactType || 'Artifact' } : null;
+    }
     // Find title within the artifact cell div
     const titleElement = artifactCellEl.querySelector(selectors.artifactTitle);
     const title = titleElement ? titleElement.textContent?.trim() : '[Artifact]'; // Default title
@@ -761,7 +753,7 @@
         }
         
         // Handle code blocks (pre elements)
-        else if (tagName === 'pre') {
+        else if (getCodePre(node)) {
           // Add spacing before code block if needed
           if (resultLines.length > 0 && !previousWasBlock) {
             resultLines.push(`${prefix}`);
@@ -770,17 +762,8 @@
           // Process the code block
           const codeItem = processCodeBlock(node);
           if (codeItem) {
-            const lang = codeItem.language || '';
-            
-            // Add proper blockquote formatting to each line of the code block
-            resultLines.push(`${prefix}\`\`\`${lang}`);
-            
-            const codeLines = codeItem.content.split('\n');
-            codeLines.forEach(line => {
-              resultLines.push(`${prefix}${line}`);
-            });
-            
-            resultLines.push(`${prefix}\`\`\``);
+            const block = codeItem.type === 'code_block' ? codeMarkdown(codeItem) : codeItem.content;
+            resultLines.push(block.split('\n').map(line => prefix + line).join('\n'));
             
             // Add a blank line after the code block
             resultLines.push(`${prefix}`);
@@ -912,42 +895,12 @@
       let item = null;
 
       if (tagNameLower === 'p') {
-          // Special handling for whitespace-pre-wrap paragraphs (preserves line breaks)
           if (element.classList.contains('whitespace-pre-wrap')) {
-              // For whitespace-pre-wrap, we need to preserve the exact text including line breaks
-              // First, clone the element to avoid modifying the original
-              const clonedElement = element.cloneNode(true);
-              
-              // Replace inline code elements with markdown syntax
-              const codeElements = clonedElement.querySelectorAll('code');
-              codeElements.forEach(codeEl => {
-                  const codeText = codeEl.textContent;
-                  const replacement = document.createTextNode(`\`${codeText}\``);
-                  codeEl.parentNode.replaceChild(replacement, codeEl);
-              });
-              
-              // Replace strong elements with markdown syntax
-              const strongElements = clonedElement.querySelectorAll('strong');
-              strongElements.forEach(strongEl => {
-                  const strongText = strongEl.textContent;
-                  const replacement = document.createTextNode(`**${strongText}**`);
-                  strongEl.parentNode.replaceChild(replacement, strongEl);
-              });
-              
-              // Replace em elements with markdown syntax
-              const emElements = clonedElement.querySelectorAll('em');
-              emElements.forEach(emEl => {
-                  const emText = emEl.textContent;
-                  const replacement = document.createTextNode(`*${emText}*`);
-                  emEl.parentNode.replaceChild(replacement, emEl);
-              });
-              
-              // Get the text content which preserves line breaks
-              const textWithLineBreaks = clonedElement.textContent.trim();
-              
-              if (textWithLineBreaks) {
-                  QAClipper.Utils.addTextItem(contentItems, textWithLineBreaks);
-              }
+              const text = QAClipper.Utils.htmlToMarkdown(element, {
+                skipElementCheck: shouldSkipElement,
+                preserveWhitespace: true
+              }).trim();
+              if (text) QAClipper.Utils.addTextItem(contentItems, text);
           } else {
               // First check if this paragraph contains KaTeX elements
               const katexElements = element.querySelectorAll('.katex-display, .katex:not(.katex-display .katex)');
@@ -1062,7 +1015,7 @@
               if (item) contentItems.push(item);
           }
           // Check if this is a code block container with the new structure
-          else if (element.querySelector('pre.code-block__code')) {
+          else if (getCodePre(element)) {
               // This is a code block container - process it
               item = processCodeBlock(element); // Pass the container div, not just the pre
               if (item) contentItems.push(item);
@@ -1091,10 +1044,10 @@
   // --- Main Configuration Object ---
   const claudeConfig = {
     platformName: 'Claude',
-    version: 20, // Pending response containers are a normal loading state
+    version: 25,
     selectors: {
       // Container for a single turn (user or assistant)
-      turnContainer: 'div[data-test-render-count]',
+      turnContainer: 'article[role="article"][aria-posinset]:has([data-testid="user-message"], [data-testid="assistant-message"]), div[data-test-render-count]',
 
       // --- User Turn Selectors ---
       userMessageContainer: 'div[data-testid="user-message"]',
@@ -1107,7 +1060,7 @@
       userFilePreviewContent: 'div.whitespace-pre-wrap',
 
       // --- Assistant Turn Selectors ---
-      assistantMessageContainer: 'div.font-claude-response',
+      assistantMessageContainer: '[data-testid="assistant-message"], div.font-claude-response',
       // Selector for the grid *inside* a tabindex div (used in v6 logic)
       assistantContentGridInTabindex: ':scope > div.grid-cols-1',
       // Selector for content elements *inside* the grid (used in v6 logic)
@@ -1130,7 +1083,7 @@
 
       // --- Artifact (Interactive Block) Selectors ---
       artifactContainerDiv: 'div.py-2, div.pt-2.pb-3, div.pt-3.pb-3, div[class*="pt-"][class*="pb-"]', // The div containing the artifact button/cell
-      artifactButton: 'div.artifact-block-cell', // The inner div passed to processArtifactButton
+      artifactButton: 'div.artifact-block-cell, [data-testid="artifact-card-open"]',
       artifactTitle: 'div.leading-tight', // Title text within the artifact cell
 
       // --- Unused Selectors ---
@@ -1155,8 +1108,10 @@
       const contentItems = [];
       const selectors = claudeConfig.selectors;
 
-      // Process direct children of the user message container
-      const directChildren = Array.from(userMessageContainer.children);
+      // Rich prompts can wrap all their blocks in a layout-only div. Passing
+      // it to the inline converter would discard the entire quote or list.
+      const directChildren = Array.from(userMessageContainer.children).flatMap(child =>
+        child.matches('div.contents') ? Array.from(child.children) : [child]);
 
       directChildren.forEach((child) => {
         const tagNameLower = child.tagName.toLowerCase();
@@ -1164,58 +1119,11 @@
 
         // Handle common block elements like p, ul, ol, blockquote
         if (tagNameLower === 'p') {
-          // Special handling for whitespace-pre-wrap paragraphs
-          if (child.classList.contains('whitespace-pre-wrap')) {
-            // For whitespace-pre-wrap, we need to preserve the exact text including line breaks
-            // First, clone the element to avoid modifying the original
-            const clonedChild = child.cloneNode(true);
-
-            // Current user messages use br nodes as well as literal newlines.
-            // textContent omits br nodes, so preserve them before flattening.
-            clonedChild.querySelectorAll('br').forEach(br => {
-              br.replaceWith(document.createTextNode('\n'));
-            });
-            
-            // Replace inline code elements with markdown syntax
-            const codeElements = clonedChild.querySelectorAll('code');
-            codeElements.forEach(codeEl => {
-              const codeText = codeEl.textContent;
-              const replacement = document.createTextNode(`\`${codeText}\``);
-              codeEl.parentNode.replaceChild(replacement, codeEl);
-            });
-            
-            // Replace strong elements with markdown syntax
-            const strongElements = clonedChild.querySelectorAll('strong');
-            strongElements.forEach(strongEl => {
-              const strongText = strongEl.textContent;
-              const replacement = document.createTextNode(`**${strongText}**`);
-              strongEl.parentNode.replaceChild(replacement, strongEl);
-            });
-            
-            // Replace em elements with markdown syntax
-            const emElements = clonedChild.querySelectorAll('em');
-            emElements.forEach(emEl => {
-              const emText = emEl.textContent;
-              const replacement = document.createTextNode(`*${emText}*`);
-              emEl.parentNode.replaceChild(replacement, emEl);
-            });
-            
-            // Replace del (strikethrough) elements with markdown syntax
-            convertDelToMarkdown(clonedChild);
-            
-            // Get the text content which preserves line breaks
-            const textWithLineBreaks = clonedChild.textContent.trim();
-            
-            if (textWithLineBreaks) {
-              QAClipper.Utils.addTextItem(contentItems, textWithLineBreaks);
-            }
-          } else {
-            // For regular paragraphs, clone and convert del tags before markdown conversion
-            const clonedChild = child.cloneNode(true);
-            convertDelToMarkdown(clonedChild);
-            const markdownText = QAClipper.Utils.htmlToMarkdown(clonedChild, { skipElementCheck: shouldSkipElement }).trim();
-            if (markdownText) QAClipper.Utils.addTextItem(contentItems, markdownText);
-          }
+          const markdownText = QAClipper.Utils.htmlToMarkdown(child, {
+            skipElementCheck: shouldSkipElement,
+            preserveWhitespace: child.classList.contains('whitespace-pre-wrap')
+          }).trim();
+          if (markdownText) QAClipper.Utils.addTextItem(contentItems, markdownText);
         } else if (tagNameLower === 'ul') {
           const listMarkdown = processList(child, 'ul', 0);
           if (listMarkdown) QAClipper.Utils.addTextItem(contentItems, listMarkdown); // Add text content
@@ -1227,31 +1135,25 @@
           if (blockquoteContent) {
             QAClipper.Utils.addTextItem(contentItems, blockquoteContent);
           }
-        } else if (tagNameLower === 'pre' || (tagNameLower === 'div' && child.querySelector('pre.code-block__code'))) {
+        } else if (getCodePre(child)) {
           // User messages can contain fenced code blocks; the generic fallback drops
           // them because shouldSkipElement skips standalone pre elements.
           const codeItem = processCodeBlock(child);
           if (codeItem && codeItem.type === 'code_block') {
-            const lang = codeItem.language || '';
-            const codeContent = (codeItem.content || '').trimEnd();
-            QAClipper.Utils.addTextItem(contentItems, '```' + lang + '\n' + codeContent + '\n```');
+            QAClipper.Utils.addTextItem(contentItems, codeMarkdown(codeItem));
           } else if (codeItem && codeItem.content) {
             QAClipper.Utils.addTextItem(contentItems, codeItem.content);
           }
         } else if (tagNameLower.match(/^h[1-6]$/)) { // Handle headings h1-h6
             const level = parseInt(tagNameLower.substring(1), 10);
             const prefix = '#'.repeat(level);
-            const clonedChild = child.cloneNode(true);
-            convertDelToMarkdown(clonedChild);
-            const headingText = QAClipper.Utils.htmlToMarkdown(clonedChild, { skipElementCheck: shouldSkipElement }).trim();
+            const headingText = QAClipper.Utils.htmlToMarkdown(child, { skipElementCheck: shouldSkipElement }).trim();
             if (headingText) {
                 QAClipper.Utils.addTextItem(contentItems, `${prefix} ${headingText}`);
             }
         } else {
             // For other elements, try a generic conversion
-             const clonedChild = child.cloneNode(true);
-             convertDelToMarkdown(clonedChild);
-             const fallbackText = QAClipper.Utils.htmlToMarkdown(clonedChild, { skipElementCheck: shouldSkipElement }).trim();
+             const fallbackText = QAClipper.Utils.htmlToMarkdown(child, { skipElementCheck: shouldSkipElement }).trim();
              if (fallbackText) {
                  QAClipper.Utils.addTextItem(contentItems, fallbackText);
              }
@@ -1273,19 +1175,8 @@
         if (imgElement) {
           const src = imgElement.getAttribute('src');
           const alt = imgElement.getAttribute('alt')?.trim() || 'User Uploaded Image';
-          let absoluteSrc = src;
-          if (src && !src.startsWith('http') && !src.startsWith('blob:') && !src.startsWith('data:')) {
-              try { absoluteSrc = new URL(src, window.location.origin).href; }
-              catch (e) {
-                console.error("[Claude Extractor v7] Error creating absolute URL for image:", {
-                  error: e.message,
-                  source: getUrlLogInfo(src)
-                });
-              }
-          }
-          if (absoluteSrc && !absoluteSrc.startsWith('blob:') && !absoluteSrc.startsWith('data:')) {
-             images.push({ type: 'image', sourceUrl: absoluteSrc, isPreviewOnly: src !== absoluteSrc, extractedContent: alt });
-          }
+          const sourceUrl = QAClipper.Utils.imageUrl(src);
+          if (sourceUrl) images.push({ type: 'image', sourceUrl, isPreviewOnly: src !== sourceUrl, extractedContent: alt });
         }
       });
       return images;
@@ -1295,7 +1186,10 @@
         const files = [];
         const selectors = claudeConfig.selectors;
         turnElement.querySelectorAll(selectors.userFileThumbnailContainer).forEach(container => {
-            const nameElement = container.querySelector(selectors.userFileName);
+            // The visible label on a shared card can omit the extension.
+            const label = container.querySelector('.cds-file-name-text');
+            const fullName = label && container.querySelector('.sr-only.select-none');
+            const nameElement = fullName || container.querySelector(selectors.userFileName) || label;
             const typeElement = container.querySelector(selectors.userFileType);
             const previewElement = container.querySelector(selectors.userFilePreviewContent);
             const fileName = nameElement ? nameElement.textContent?.trim() : null;
@@ -1332,7 +1226,7 @@
           const tagNameLower = child.tagName.toLowerCase();
 
           // Skip thinking/reasoning blocks (the collapsible section showing AI's internal reasoning)
-          if (isThinkingBlock(child)) {
+          if (isThinkingBlock(child) || child.matches('.sr-only, [data-testid="message-actions"], [role="toolbar"]')) {
               return;
           }
 
@@ -1360,14 +1254,12 @@
               let handledSubBlocks = false;
 
               orderedBlocks.forEach((block) => {
+                  if (isReasoningContentGrid(block, assistantContainer)) return;
                   if (block.matches(selectors.artifactButton)) {
+                      if (block.parentElement?.closest(selectors.artifactButton)) return;
                       const item = processArtifactButton(block);
                       if (item) contentItems.push(item);
                       handledSubBlocks = true;
-                      return;
-                  }
-
-                  if (isReasoningContentGrid(block, assistantContainer)) {
                       return;
                   }
 
@@ -1384,7 +1276,7 @@
                   }
               });
 
-              if (orderedBlocks.length === 0 && !handledSubBlocks) {
+              if (!orderedBlocks.length && !handledSubBlocks && !assistantContainer.matches('[data-testid="assistant-message"]')) {
                   // If no grid found, process this div directly
                   processContentElement(child, contentItems, selectors);
               }

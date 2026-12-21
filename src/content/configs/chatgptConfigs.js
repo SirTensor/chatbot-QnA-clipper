@@ -1,12 +1,15 @@
-// chatgptConfigs.js (v42 - Preserve upload URLs and citation defaults)
-
+// ChatGPT supports both Markdown prose and the newer component renderer.
 (function() {
-    // Initialization check
-    // v42: Match the popup's citation default and retain session-local image URLs.
-    if (window.chatgptConfig && window.chatgptConfig.version >= 42) { return; }
+    if (window.chatgptConfig?.version >= 46) return;
 
-    // --- Helper Functions ---
-    const FILE_CITATION_SELECTOR = 'span.text-token-text-secondary, [data-testid="chatgpt-library-file-citation"]';
+    // A file badge is distinct from the user upload card and web links.
+    const FILE_CITATION_SELECTOR = [
+      '[data-testid="chatgpt-library-file-citation"]',
+      'span.text-token-text-secondary:is([data-file-id], [data-file-citation])',
+      '[data-d-component="popover-trigger"][role="button"][aria-haspopup="dialog"]:has(> [data-d-component="badge"][data-pill] > svg[data-d-component="icon"] + [data-d-truncate="true"])'
+    ].join(', ');
+    const CONTROL_SELECTOR = '[role="toolbar"], .sr-only, [data-markdown-copy="exclude"], [data-message-author-role="tool"]';
+    const MATH_SELECTOR = '[role="math"][data-math-source], span.katex-display, span.katex, [data-d-component="math"]';
 
     function getFileCitationMarkdown(element) {
       const name = element.textContent?.trim();
@@ -18,8 +21,16 @@
     function prepareFileCitations(root) {
       const exclude = chatgptConfig.settings?.excludeFileCitations !== false;
       root.querySelectorAll(FILE_CITATION_SELECTOR).forEach(citation => {
-        if (exclude) citation.remove();
-        else citation.replaceWith(document.createTextNode(getFileCitationMarkdown(citation)));
+        if (!exclude) {
+          citation.replaceWith(document.createTextNode(getFileCitationMarkdown(citation)));
+          return;
+        }
+        const previous = citation.previousSibling;
+        if (previous?.nodeType === Node.TEXT_NODE &&
+            (!citation.nextSibling || /^\s/.test(citation.nextSibling.textContent))) {
+          previous.textContent = previous.textContent.trimEnd();
+        }
+        citation.remove();
       });
     }
 
@@ -32,12 +43,13 @@
       return `${delimiter}${source.trim()}${delimiter}`;
     }
 
-    function shouldSkipElement(element) { // Unchanged
+    function shouldSkipElement(element) {
       if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
       const selectors = window.chatgptConfig?.selectors;
       if (!selectors) return false;
       const tagNameLower = element.tagName.toLowerCase();
-      return (element.matches(selectors.codeBlockContainer)) ||
+      return element.matches(CONTROL_SELECTOR) ||
+             (element.matches(selectors.codeBlockContainer)) ||
              (element.matches(selectors.imageContainerAssistant)) ||
              (element.matches(selectors.interactiveBlockContainer)) ||
              (element.closest(selectors.interactiveBlockContainer)) ||
@@ -154,10 +166,13 @@
 
     function getCodeBlockElement(element) {
       if (element.matches('pre, [data-markdown-copy="code-block"]')) return element;
-      // The current renderer adds a plain wrapper around each standalone code block.
-      return element.tagName === 'DIV'
-        ? element.querySelector(':scope > [data-markdown-copy="code-block"]')
-        : null;
+      if (element.tagName !== 'DIV') return null;
+      // A code widget may wrap its single block in an extra layout div. Do not
+      // search arbitrary descendants: list items and quotes own their blocks.
+      if (element.hasAttribute('data-client-defined-widget')) {
+        return element.querySelector('[data-markdown-copy="code-block"]');
+      }
+      return element.querySelector(':scope > [data-markdown-copy="code-block"], :scope > [data-chatgpt-copy-code] > [data-markdown-copy="code-block"]');
     }
 
     function getTableElement(element) {
@@ -177,7 +192,8 @@
         const classList = Array.from(element.classList || []);
         const hasTableContainerClass = classList.some(cls => cls.toLowerCase().includes('tablecontainer'));
 
-        if (element.classList.contains('overflow-x-auto') || hasTableContainerClass) {
+        if (element.matches('[data-d-component="table"], [class~="group/app-widget"]') ||
+            element.classList.contains('overflow-x-auto') || hasTableContainerClass) {
             return element.querySelector(':scope > table, :scope table');
         }
 
@@ -218,7 +234,7 @@
             wrapper.appendChild(code);
             return QAClipper.Utils.htmlToMarkdown(wrapper, options);
         }
-        if (element.matches('[role="math"][data-math-source], span.katex-display, span.katex')) {
+        if (element.matches(MATH_SELECTOR)) {
             const markdown = getMathMarkdown(element);
             if (markdown) return markdown;
         }
@@ -247,7 +263,7 @@
         
         // Replace outer math wrappers first so display formulas remain display math.
         // Current ChatGPT removes MathML after rendering but retains the source attribute.
-        clone.querySelectorAll('[role="math"][data-math-source], span.katex-display, span.katex').forEach(mathEl => {
+        clone.querySelectorAll(MATH_SELECTOR).forEach(mathEl => {
             if (!clone.contains(mathEl)) return;
             const markdown = getMathMarkdown(mathEl);
             if (markdown) mathEl.replaceWith(document.createTextNode(markdown));
@@ -282,19 +298,6 @@
             heading.parentNode.replaceChild(replacementParagraph, heading);
         });
         
-        // Process strikethrough elements
-        const strikeElements = clone.querySelectorAll('s, del, strike');
-        strikeElements.forEach(strikeEl => {
-            // Get the text content
-            const text = strikeEl.textContent;
-            
-            // Create a new text node with markdown strikethrough syntax
-            const replacementText = document.createTextNode(`~~${text}~~`);
-            
-            // Replace the element with our markdown-style text
-            strikeEl.parentNode.replaceChild(replacementText, strikeEl);
-        });
-        
         // Process task list items (checkboxes) - handle both li and p containers
         const checkboxItems = clone.querySelectorAll('input[type="checkbox"], [role="checkbox"]');
         checkboxItems.forEach(checkbox => {
@@ -312,9 +315,6 @@
         // Call the original markdown converter with our pre-processed clone
         // Lists in the current renderer have adjacent inline roots instead of
         // paragraph wrappers. Keep their own markup and boundary whitespace.
-        if (element.matches('s, del, strike')) {
-            return `~~${QAClipper.Utils.htmlToMarkdown(clone, options)}~~`;
-        }
         if (element.matches('span, strong, b, em, i, a, code, s, del, strike')) {
             const wrapper = document.createElement('div');
             wrapper.appendChild(clone);
@@ -527,6 +527,10 @@
                              return;
                          }
                          const tableElement = getTableElement(node);
+                         if (node.matches('[data-has-label]') && node.querySelector(':scope > [role="checkbox"]')) {
+                             processNodes(node.childNodes);
+                             return;
+                         }
                          const taskCheckbox = node.matches('[role="checkbox"]') ? node :
                              (node.matches('[data-markdown-copy="contents"]') ? node.querySelector('[role="checkbox"]') : null);
                          if (taskCheckbox) {
@@ -668,8 +672,9 @@
                  flushTextBuffer();
              };
 
-             // Process all child nodes
-             processNodes(li.childNodes);
+             // Keep nested lists in the current item's label at their own depth.
+             const body = li.querySelector(':scope > div > [data-d-list-item-content]') || li;
+             processNodes(body.childNodes);
 
              // If absolutely nothing was added (e.g., empty <li>), add the marker line
              if (!hasAddedContent) {
@@ -757,8 +762,10 @@
         return lower.replace(/\s+/g, '-');
     }
 
-    function extractCodeMirrorText(contentElement) {
+    function readCodeText(contentElement) {
         if (!contentElement) return '';
+        // Some share pages separate lines with <br> instead of text newlines.
+        if (!contentElement.querySelector('br, .cm-line')) return contentElement.textContent.trimEnd();
 
         const lines = [];
         let currentLine = '';
@@ -808,123 +815,43 @@
         return lines.join('\n').trimEnd();
     }
 
-    function inferCodeBlockLanguage(code, detectedLanguage, el) {
-        if (detectedLanguage) return detectedLanguage;
-
-        const trimmed = String(code || '').trim();
-        if (!trimmed) return null;
-
-        const lines = trimmed.split('\n');
-        const hasMarkdownTable = /^\|.*\|$/m.test(trimmed) && /^\|(?:[-: ]+\|)+$/m.test(trimmed);
-        const looksLikeMarkdown =
-            /(^|\n)\s*>/.test(trimmed) ||
-            /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s)/.test(trimmed) ||
-            hasMarkdownTable;
-        const nonEmptyLines = lines.map(line => line.trim()).filter(Boolean);
-        const isBareFilename = nonEmptyLines.length > 0 && nonEmptyLines.every(line => /^[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+$/.test(line));
-        const isBareFolderList = nonEmptyLines.length > 0 && nonEmptyLines.every(line => /^[A-Za-z0-9._-]+\/$/.test(line));
-        const hasPathLikeContent =
-            nonEmptyLines.some(line => /(^\/|^\*\*\/|[\\/])/.test(line)) ||
-            lines.some(line => /[├└│]/.test(line));
-
-        if (hasMarkdownTable) {
-            return 'less';
-        }
-
-        if (/^fix:\s+/i.test(trimmed)) {
-            return 'vbnet';
-        }
-
-        if (looksLikeMarkdown) {
-            return /```/.test(trimmed) ? 'shell' : 'markdown';
-        }
-
-        if (/\\(frac|sqrt|lim|int|sum|prod|cdots|alpha|beta|gamma|theta|mathbb|underbrace|nabla)\b/.test(trimmed)) {
-            return lines.length > 1 ? 'latex' : 'ini';
-        }
-
-        if (isBareFilename) {
-            return null;
-        }
-
-        if (isBareFolderList) {
-            return 'pgsql';
-        }
-
-        if (hasPathLikeContent) {
-            return 'bash';
-        }
-
-        if (el && el.closest('blockquote, li') && /\b(def|return|print|for|in range|class)\b/.test(trimmed)) {
-            return 'scss';
-        }
-
-        if (lines.length === 1 && /^[A-Za-z]+$/.test(trimmed)) {
-            return 'nginx';
-        }
-
-        return null;
-    }
-
     function processCodeBlock(el) {
         const selectors = window.chatgptConfig.selectors;
-        const langIndicatorElement =
-            el.querySelector(':scope > [data-markdown-copy="exclude"] > div.truncate') ||
-            el.querySelector(selectors.codeBlockLangIndicatorContainer) ||
-            el.querySelector('div.text-sm.font-medium');
-        let language = normalizeCodeBlockLanguage(langIndicatorElement ? langIndicatorElement.textContent : null);
-
         const codeElement = el.querySelector(selectors.codeBlockContent);
         const codeMirrorContent = el.querySelector('div.cm-content');
-        if (!language && codeElement) {
-            const languageClass = Array.from(codeElement.classList).find(name => name.startsWith('language-'));
-            language = normalizeCodeBlockLanguage(languageClass ? languageClass.slice('language-'.length) : null);
+        const languageClass = Array.from(codeElement?.classList || []).find(name => name.startsWith('language-'));
+        let label = el.getAttribute('data-language') || codeElement?.getAttribute('data-language') ||
+            languageClass?.slice('language-'.length);
+        // In component blocks an untyped header is the localized word "Code".
+        // Only older blocks use the header as their only language indicator.
+        if (!label && !el.hasAttribute('data-code-block')) {
+            const indicator = el.querySelector(':scope > [data-markdown-copy="exclude"] > div.truncate') ||
+                el.querySelector(selectors.codeBlockLangIndicatorContainer) || el.querySelector('div.text-sm.font-medium');
+            label = indicator?.textContent;
         }
-
-        let code = codeElement ? codeElement.textContent.trimEnd() : '';
+        const language = normalizeCodeBlockLanguage(label);
+        const copySource = el.parentElement?.getAttribute('data-chatgpt-copy-code');
+        let code = copySource?.trimEnd() ?? readCodeText(codeElement);
         if (!code && codeMirrorContent) {
-            code = extractCodeMirrorText(codeMirrorContent);
+            code = readCodeText(codeMirrorContent);
         }
-
-        language = inferCodeBlockLanguage(code, language, el);
 
         if (!code.trim() && !language && !el.matches('[data-markdown-copy="code-block"]')) return null;
         // A Markdown example can itself contain fenced blocks. Its outer fence
         // must be longer so copying it does not prematurely close the block.
-        const longestBackticks = (code.match(/`+/g) || []).reduce((length, run) => Math.max(length, run.length), 0);
-        const fence = '`'.repeat(Math.max(3, longestBackticks + 1));
+        const fence = QAClipper.Utils.codeFence(code);
         return { type: 'code_block', language: language, content: code, fence };
     }
 
     function processAssistantImage(el) {
          const selectors = window.chatgptConfig.selectors;
-         const getExtractableSrc = (imgElement) => {
-             const src = imgElement?.getAttribute('src');
-             if (!src || src.startsWith('data:') || src.startsWith('blob:')) return null;
-             return src;
-         };
-
-         // Primary selector is already URL-based (localization-free)
-         let targetImgElement = el.querySelector(selectors.imageElementAssistant);
-         let src = getExtractableSrc(targetImgElement);
-         if (!src) {
-             // ChatGPT can mount image containers before the final URL is available.
-             targetImgElement = Array.from(el.querySelectorAll('img[src]')).find(img => getExtractableSrc(img));
-             src = getExtractableSrc(targetImgElement);
-             if (!src) return null;
-         }
-
-         let altText = targetImgElement.getAttribute('alt')?.trim();
-         // Use alt text if meaningful (not the default localized placeholder)
-         const extractedContent = (altText && altText.length > 0) ? altText : "Generated Image";
-         try {
-             const absoluteSrc = new URL(src, window.location.origin).href;
-             return { type: 'image', src: absoluteSrc, alt: altText || "Generated Image", extractedContent: extractedContent };
-         }
-         catch (e) {
-             console.warn("[Extractor v38] Error parsing assistant image URL:", e);
-             return null;
-         }
+         const images = Array.from(el.querySelectorAll('img[src]'));
+         const primary = el.querySelector(selectors.imageElementAssistant);
+         const target = [primary, ...images].find(img => QAClipper.Utils.renderedImageUrl(img));
+         if (!target) return null;
+         const src = QAClipper.Utils.renderedImageUrl(target);
+         const alt = target.getAttribute('alt')?.trim() || 'Generated Image';
+         return { type: 'image', src, alt, extractedContent: alt };
      }
 
      function processInteractiveBlock(el) { // Unchanged
@@ -943,7 +870,7 @@
               const preCode = el.querySelector('pre > code');
               if(preCode) {
                   // console.log("[Extractor v20] Found fallback pre>code inside interactive block.");
-                  code = preCode.textContent.trimEnd();
+                  code = readCodeText(preCode);
               }
         }
         if (title) { /* ... language guessing ... */
@@ -970,47 +897,20 @@
         const markdownRows = [];
         let columnCount = 0;
 
-        // Process Header (thead)
-        const thead = tableElement.querySelector(':scope > thead');
-        if (thead) {
-            const headerRow = thead.querySelector(':scope > tr');
-            if (headerRow) {
-                const headerCells = Array.from(headerRow.querySelectorAll(':scope > th'));
-                columnCount = headerCells.length;
-                if (columnCount > 0) {
-                    const headerContent = headerCells.map(th => enhancedHtmlToMarkdown(th, { skipElementCheck: shouldSkipElement, ignoreTags: ['table', 'tr', 'th', 'td'] }).trim().replace(/\|/g, '\\|')); // Escape pipes in headers
-                    markdownRows.push(`| ${headerContent.join(' | ')} |`);
-                    // Add separator line
-                    markdownRows.push(`|${'---|'.repeat(columnCount)}`);
-                }
-            }
+        // The component renderer places the header in tbody instead of thead.
+        const rows = Array.from(tableElement.rows);
+        if (!rows.length) return null;
+        for (const row of rows) {
+            const cells = Array.from(row.cells);
+            if (!columnCount) columnCount = cells.length;
+            if (!columnCount || cells.length !== columnCount) return null;
+            const values = cells.map(cell => enhancedHtmlToMarkdown(cell, {
+                skipElementCheck: shouldSkipElement
+            }).trim().replace(/\|/g, '\\|').replace(/\n+/g, '<br>'));
+            markdownRows.push(`| ${values.join(' | ')} |`);
+            if (markdownRows.length === 1) markdownRows.push(`|${'---|'.repeat(columnCount)}`);
         }
-
-        if (columnCount === 0) { // Abort if no header found
-            console.warn("[Extractor v30] Table has no header (thead > tr > th). Cannot generate Markdown.", getTableLogInfo(tableElement));
-            return null;
-        }
-
-        // Process Body (tbody)
-        const tbody = tableElement.querySelector(':scope > tbody');
-        if (tbody) {
-            const bodyRows = tbody.querySelectorAll(':scope > tr');
-            bodyRows.forEach(row => {
-                const cells = Array.from(row.querySelectorAll(':scope > td'));
-                // Ensure row has the same number of cells as the header
-                if (cells.length === columnCount) {
-                    const cellContent = cells.map(td => enhancedHtmlToMarkdown(td, { skipElementCheck: shouldSkipElement, ignoreTags: ['table', 'tr', 'th', 'td'] }).trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')); // Escape pipes and replace newlines in cells
-                    markdownRows.push(`| ${cellContent.join(' | ')} |`);
-                } else {
-                    console.warn("[Extractor v30] Table row skipped due to column count mismatch.", {
-                        expectedColumnCount: columnCount,
-                        actualCellCount: cells.length
-                    });
-                }
-            });
-        }
-
-        return markdownRows.length > 2 ? markdownRows.join('\n') : null; // Need header + separator + at least one data row
+        return markdownRows.join('\n');
     }
 
     /**
@@ -1027,16 +927,6 @@
                  const tempDiv = document.createElement('div');
                  consecutiveMdBlockElements.forEach(el => tempDiv.appendChild(el.cloneNode(true)));
 
-                 // Pre-process task lists before converting to markdown
-                 const taskItems = tempDiv.querySelectorAll('li input[type="checkbox"]');
-                 taskItems.forEach(checkbox => {
-                     const isChecked = checkbox.checked;
-                     const checkboxMd = isChecked ? '[x] ' : '[ ] ';
-                     const replacementText = document.createTextNode(checkboxMd);
-                     checkbox.parentNode.insertBefore(replacementText, checkbox);
-                     checkbox.parentNode.removeChild(checkbox);
-                 });
-
                  const combinedMarkdown = enhancedHtmlToMarkdown(tempDiv, { skipElementCheck: shouldSkipElement }).trim();
                  if (combinedMarkdown) {
                      QAClipper.Utils.addTextItem(contentItems, combinedMarkdown);
@@ -1046,7 +936,8 @@
          }
 
          elements.forEach((element) => {
-             if (processedElements.has(element)) return;
+             if (processedElements.has(element) || element.matches(CONTROL_SELECTOR)) return;
+             if (element.matches('button') && !element.matches(FILE_CITATION_SELECTOR)) return;
 
              const tagNameLower = element.tagName.toLowerCase();
              const tableElement = getTableElement(element);
@@ -1098,7 +989,7 @@
                  element.querySelectorAll('*').forEach(child => processedElements.add(child)); // processBlockquote handles children
                  handledSeparately = true;
              }
-             else if (element.matches('[role="math"][data-math-source], span.katex-display, span.katex')) {
+             else if (element.matches(MATH_SELECTOR)) {
                  flushMdBlock();
                  if (processedElements.has(element)) return;
                  const markdown = getMathMarkdown(element);
@@ -1169,69 +1060,20 @@
 
         const selectors = chatgptConfig.selectors;
 
-        // First, identify top-level blockquotes to process them as complete units
-        const topLevelBlockquotes = Array.from(textContainer.querySelectorAll(':scope > blockquote'));
-        const topLevelBlockquoteIds = new Set(topLevelBlockquotes.map(el => el.getAttribute('data-temp-id') ||
-                                                                      (el.setAttribute('data-temp-id', `bq-${Math.random().toString(36).substring(2, 10)}`),
-                                                                       el.getAttribute('data-temp-id'))));
-
-        // Get all relevant elements, ensuring we don't break apart blockquotes
-        const blocks = textContainer.matches('[data-markdown-text-style="assistant-message"]')
-            ? Array.from(textContainer.children)
-            : Array.from(textContainer.querySelectorAll(selectors.relevantBlocksInTextContainer));
-        const relevantElements = blocks
-            .filter(el => {
-                // Keep an element if:
-                // 1. It's a top-level blockquote, or
-                // 2. It's not inside any blockquote
-                const isTopLevelBlockquote = el.tagName.toLowerCase() === 'blockquote' &&
-                                             topLevelBlockquoteIds.has(el.getAttribute('data-temp-id'));
-                const isInsideBlockquote = el.closest('blockquote') !== null;
-
-                return isTopLevelBlockquote || !isInsideBlockquote;
-            });
-
-        // Group consecutive elements by type to maintain proper spacing
-        const elementGroups = [];
-        let currentGroup = { type: null, elements: [] };
-
-        relevantElements.forEach(el => {
-            const tagName = el.tagName.toLowerCase();
-
-            // Determine element type for grouping
-            let elType = 'block';
-            if (tagName === 'blockquote') elType = 'blockquote';
-            else if (tagName === 'ul' || tagName === 'ol') elType = 'list';
-
-            // Start a new group if type changes
-            if (currentGroup.type !== elType && currentGroup.elements.length > 0) {
-                elementGroups.push(currentGroup);
-                currentGroup = { type: elType, elements: [el] };
-            } else {
-                currentGroup.type = elType;
-                currentGroup.elements.push(el);
+        // Use the original nodes for computed styles and never mark up the live DOM.
+        const responses = Array.from(textContainer.querySelectorAll('[data-dil-response]'))
+            .filter(node => !node.parentElement.closest('[data-dil-response]'));
+        if (responses.length) {
+            for (const response of responses) {
+                processRelevantElements(Array.from(response.children), contentItems);
             }
-        });
-
-        // Add the last group if it has elements
-        if (currentGroup.elements.length > 0) {
-            elementGroups.push(currentGroup);
+        } else if (textContainer.matches('[data-markdown-text-style="assistant-message"]')) {
+            processRelevantElements(Array.from(textContainer.children), contentItems);
+        } else {
+            const blocks = Array.from(textContainer.querySelectorAll(selectors.relevantBlocksInTextContainer))
+                .filter(block => !block.parentElement.closest('blockquote'));
+            processRelevantElements(blocks, contentItems);
         }
-
-        // Process each group with appropriate spacing
-        elementGroups.forEach((group, index) => {
-            // Process the elements in this group
-            processRelevantElements(group.elements, contentItems);
-
-            // Add blank line after blockquotes when the next group is not a blockquote
-            if (group.type === 'blockquote' && index < elementGroups.length - 1 && elementGroups[index + 1].type !== 'blockquote') {
-                // addTextItem ignores empty strings, so this intentionally remains a no-op spacer marker
-                QAClipper.Utils.addTextItem(contentItems, '');
-            }
-        });
-
-        // Clean up temporary IDs
-        topLevelBlockquotes.forEach(el => el.removeAttribute('data-temp-id'));
         return true;
     }
 
@@ -1292,9 +1134,17 @@
          const selectors = chatgptConfig.selectors;
          let foundAssistantMessageContent = false;
 
-         // Preserve non-text assistant assets at the turn level.
-         const imageContainers = turnElement.querySelectorAll(selectors.imageContainerAssistant);
+         // In the timeline, a generated gallery can be a sibling of the
+         // assistant search unit. Read only that exchange's own previews.
+         const unit = '[data-chatgpt-search-unit-key$=":assistant"]';
+         const row = turnElement.matches(unit) && turnElement.closest('[data-virtualized-turn]');
+         const scope = row && row.querySelector(unit) === turnElement ? row : turnElement;
+         const imageContainers = scope.querySelectorAll(selectors.imageContainerAssistant);
          imageContainers.forEach(imageContainer => {
+             if (imageContainer.closest(selectors.userMessageContainer) ||
+                 imageContainer.parentElement?.closest(selectors.imageContainerAssistant)) return;
+             const owner = imageContainer.closest(unit);
+             if (row && owner && owner !== turnElement) return;
              const imageItem = processAssistantImage(imageContainer);
              if (imageItem) contentItems.push(imageItem);
          });
@@ -1329,14 +1179,14 @@
     // --- Main Configuration Object ---
     const chatgptConfig = {
       platformName: 'ChatGPT',
-      version: 42, // v42: Upload URLs and consistent citation defaults
+      version: 46,
       selectors: { // Updated selectors for new table structure
         turnContainer: 'article[data-testid^="conversation-turn-"], section[data-testid^="conversation-turn-"], [data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids]:not([data-testid^="conversation-turn-"] *), [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids]:not([data-testid^="conversation-turn-"] *)',
         turnContainerFallback: 'div[data-message-author-role]', // Fallback for edge cases without article wrapper
         userMessageContainer: 'div[data-message-author-role="user"], [data-chatgpt-search-unit-key$=":user"]',
         assistantMessageContainer: 'div[data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"]',
         userText: 'div[data-message-author-role="user"] .whitespace-pre-wrap',
-        userImageContainer: 'div[data-message-author-role="user"] div.overflow-hidden.rounded-lg img[src], div[data-message-author-role="user"] button div.overflow-hidden[class*="rounded-"] > img.object-cover[src], div[data-message-author-role="user"] button.overflow-hidden[class*="rounded-"] > img.object-cover[src], [data-chatgpt-search-unit-key$=":user"] [role="button"][aria-haspopup="dialog"] > img.object-cover[src]',
+        userImageContainer: 'div[data-message-author-role="user"] div.overflow-hidden.rounded-lg img[src], div[data-message-author-role="user"] button div.overflow-hidden[class*="rounded-"] > img.object-cover[src], div[data-message-author-role="user"] button.overflow-hidden[class*="rounded-"] > img.object-cover[src], [data-chatgpt-search-unit-key$=":user"] :is(button, [role="button"])[aria-haspopup="dialog"] > img.object-cover[src]',
         userFileContainer: 'div[data-message-author-role="user"] div[class*="group text-token-text-primary"]',
         userFileName: 'div.truncate.font-semibold',
         userFileType: 'div.text-token-text-secondary.truncate',
@@ -1369,7 +1219,7 @@
         codeBlockContainer: 'pre, [data-markdown-copy="code-block"]',
         codeBlockContent: 'code',
         codeBlockLangIndicatorContainer: ':scope > div.contain-inline-size > div:first-child, :scope > div:first-child[class*="flex items-center"], div.flex.items-center.justify-between div.text-sm.font-medium',
-        imageContainerAssistant: 'div.group\\/imagegen-image',
+        imageContainerAssistant: 'div.group\\/imagegen-image, [data-testid="generated-image-gallery"] [data-testid="generated-image-preview"]',
         imageElementAssistant: 'img[src*="backend-api"], img[src*="oaiusercontent"]', // URL-based selector (localization-free)
         imageCaption: null,
         interactiveBlockContainer: 'div[id^="textdoc-message-"]',
@@ -1400,74 +1250,42 @@
           const messageElement = turnElement.querySelector(':scope div[data-message-author-role]');
           return messageElement ? messageElement.getAttribute('data-message-author-role') : null;
       },
-      extractUserText: (turnElement) => {
-          // Look for .whitespace-pre-wrap directly (role is already verified by caller)
+      extractUserText(turnElement) {
           const textElement = turnElement.querySelector('.whitespace-pre-wrap');
           if (!textElement) return null;
-
-          // Process user content preserving DOM order (text and code blocks)
-          const contentParts = [];
-
-          // Walk through child nodes in order to preserve structure
-          function processNode(node) {
-              if (node.nodeType === Node.TEXT_NODE) {
-                  const text = node.textContent;
-                  if (text && text.trim()) {
-                      contentParts.push({ type: 'text', content: text });
-                  }
-              } else if (node.nodeType === Node.ELEMENT_NODE) {
-                  const tagName = node.tagName.toLowerCase();
-
-                  if (tagName === 'pre') {
-                      // Handle code block
-                      const codeElement = node.querySelector('code');
-                      if (codeElement) {
-                          let codeContent = codeElement.textContent.trim();
-                          let language = null;
-
-                          // Extract language from the first line if it looks like a language identifier
-                          const lines = codeContent.split('\n');
-                          if (lines.length > 1 && lines[0].trim().match(/^[a-zA-Z]+$/)) {
-                              language = lines[0].trim();
-                              codeContent = lines.slice(1).join('\n').trim();
-                          }
-
-                          contentParts.push({
-                              type: 'code',
-                              content: codeContent,
-                              language: language
-                          });
-                      }
-                  } else {
-                      // Recursively process child nodes
-                      node.childNodes.forEach(child => processNode(child));
-                  }
-              }
+          let text = '';
+          function lineBreak() {
+              if (text && !text.endsWith('\n')) text += '\n';
           }
-
-          textElement.childNodes.forEach(node => processNode(node));
-
-          // Build final text maintaining order
-          let finalText = '';
-          contentParts.forEach((part, index) => {
-              if (part.type === 'text') {
-                  finalText += part.content;
-              } else if (part.type === 'code') {
-                  // Add newlines before and after code blocks for proper spacing
-                  if (index > 0 && !finalText.endsWith('\n')) {
-                      finalText += '\n';
-                  }
-                  const codeMarkdown = part.language
-                      ? `\`\`\`${part.language}\n${part.content}\n\`\`\``
-                      : `\`\`\`\n${part.content}\n\`\`\``;
-                  finalText += codeMarkdown;
-                  if (index < contentParts.length - 1) {
-                      finalText += '\n';
-                  }
+          function append(node) {
+              if (node.nodeType === Node.TEXT_NODE) {
+                  // A separate search-highlight span can contain just a space or newline.
+                  text += node.textContent;
+                  return;
               }
-          });
-
-          return finalText.trim() || null;
+              if (node.nodeType !== Node.ELEMENT_NODE || node.matches(CONTROL_SELECTOR)) return;
+              if (node.matches('br')) {
+                  text += '\n';
+                  return;
+              }
+              if (node.matches('pre')) {
+                  const code = node.querySelector('code') || node;
+                  const body = readCodeText(code);
+                  const languageClass = Array.from(code.classList).find(name => name.startsWith('language-'));
+                  const language = normalizeCodeBlockLanguage(node.getAttribute('data-language') ||
+                      code.getAttribute('data-language') || languageClass?.slice('language-'.length));
+                  const fence = QAClipper.Utils.codeFence(body);
+                  lineBreak();
+                  text += `${fence}${language || ''}\n${body}\n${fence}\n`;
+                  return;
+              }
+              const block = node.matches('p, div');
+              if (block) lineBreak();
+              node.childNodes.forEach(append);
+              if (block) lineBreak();
+          }
+          textElement.childNodes.forEach(append);
+          return text.trim() || null;
       },
       extractUserUploadedImages: (turnElement) => {
           const images = [];
@@ -1491,12 +1309,8 @@
                                                !!imgElement.closest('div.bg-token-main-surface-secondary') ||
                                                (imgElement.matches('img.object-cover') && !!imgElement.closest('button'));
                   const extractedContent = (!isUploadPreviewThumb && labelFromDom) ? labelFromDom : "User Uploaded Image";
-                  try {
-                      const absoluteSrc = new URL(src, window.location.origin).href;
-                      images.push({ type: 'image', sourceUrl: absoluteSrc, isPreviewOnly: false, extractedContent: extractedContent });
-                  } catch (e) {
-                      console.error("[Extractor] Error parsing user image URL:", e);
-                  }
+                  const sourceUrl = QAClipper.Utils.imageUrl(src);
+                  if (sourceUrl) images.push({ type: 'image', sourceUrl, isPreviewOnly: false, extractedContent });
               }
           });
           return images;
@@ -1504,7 +1318,14 @@
       extractUserUploadedFiles: (turnElement) => {
           const files = [];
           // Look for file containers directly (role is already verified by caller)
-          const fileContainers = turnElement.querySelectorAll('div[class*="group text-token-text-primary"]');
+          const cards = turnElement.querySelectorAll('button[class~="peer/resource-card"][aria-label]');
+          for (const card of cards) {
+              const fileName = card.getAttribute('aria-label').trim();
+              if (fileName && !card.parentElement.querySelector('img')) {
+                  files.push({ type: 'file', fileName, fileType: 'File', isPreviewOnly: true, extractedContent: null });
+              }
+          }
+          const fileContainers = turnElement.querySelectorAll(chatgptConfig.selectors.userFileContainer);
           fileContainers.forEach(container => {
               const nameElement = container.querySelector('div.truncate.font-semibold');
               const typeElement = container.querySelector('div.text-token-text-secondary.truncate');
@@ -1515,7 +1336,7 @@
               } else if (fileType && ['kB', 'MB', 'GB'].some(unit => fileType.endsWith(unit))) {
                   fileType = 'File';
               }
-              if (fileName) {
+              if (fileName && !files.some(file => file.fileName === fileName)) {
                   const previewContent = null;
                   files.push({ type: 'file', fileName: fileName, fileType: fileType, isPreviewOnly: !previewContent, extractedContent: previewContent });
               }

@@ -7,6 +7,29 @@
 (function() {
   // Create the utilities object with all functions
   const Utils = {
+    imageUrl(src) {
+      if (!src?.trim()) return null;
+      try {
+        const url = new URL(src, window.location.origin);
+        return ['http:', 'https:', 'blob:'].includes(url.protocol) ? url.href : null;
+      } catch {
+        return null;
+      }
+    },
+
+    // Generated images sometimes carry a temporary placeholder before decoding.
+    renderedImageUrl(image) {
+      const src = this.imageUrl(image?.getAttribute('src'));
+      if (src?.startsWith('blob:') && !image.naturalWidth) return null;
+      return src;
+    },
+
+    codeFence(text) {
+      const runs = text.match(/`{3,}/g) || [];
+      const width = runs.reduce((length, run) => Math.max(length, run.length + 1), 3);
+      return '`'.repeat(width);
+    },
+
     /**
      * Converts HTML to Markdown
      * @param {HTMLElement} element - HTML element to convert
@@ -15,148 +38,62 @@
      *                                              true if it should be skipped, false otherwise
      * @returns {String} - Markdown text
      */
-    htmlToMarkdown: function(element, options = {}) {
-      // Early return for null or empty elements
-      if (!element || !element.childNodes) return '';
-      
-      // Check if this element should be skipped based on the provided callback
-      if (element.nodeType === Node.ELEMENT_NODE && typeof options.skipElementCheck === 'function') {
-        if (options.skipElementCheck(element)) {
-          return '';
-        }
-      }
-      
+    htmlToMarkdown(element, options = {}) {
+      if (!element?.childNodes || options.skipElementCheck?.(element)) return '';
       let markdown = '';
-
-      element.childNodes.forEach(node => {
-        if (node.nodeType === Node.TEXT_NODE) {
-          let text = node.textContent;
-          // 1. Convert non-breaking spaces (U+00A0) to regular spaces
-          text = text.replace(/\u00A0/g, ' ');
-          // 2. Collapse only explicit newlines and tabs to a single space
-          text = text.replace(/[\n\t]+/g, ' ');
-          // DO NOT collapse multiple spaces here to preserve intentional spacing from &nbsp;
-          // Append if text remains (it might be only spaces)
-          if (text) markdown += text;
-        } else if (node.nodeType === Node.ELEMENT_NODE) {
-          const tag = node.tagName.toLowerCase();
-
-          // Check if this child element should be skipped
-          if (typeof options.skipElementCheck === 'function' && options.skipElementCheck(node)) {
-            return; // Skip this node entirely
-          }
-
-          // Process content recursively with same options
-          const content = this.htmlToMarkdown(node, options);
-
-          if (tag === 'strong' || tag === 'b') {
-            markdown += `**${content}**`;
-          } else if (tag === 'em' || tag === 'i') {
-            markdown += `*${content}*`;
-          } else if (tag === 'p') {
-            markdown += `${content}\n\n`;
-          } else if (tag === 'ul' || tag === 'ol') {
-            node.querySelectorAll('li').forEach(li => {
-              const marker = tag === 'ul' ? '-' : '1.';
-              markdown += `${marker} ${this.htmlToMarkdown(li, options)}\n`;
-            });
-          } else if (tag === 'code') {
-            // Handle code blocks specially - don't add backticks if already in a code-block
-            if (!node.closest('code-block')) {
-              markdown += `\`${content}\``;
-            } else {
-              markdown += content; // Pass content through if already in code-block
-            }
-          } else if (tag === 'pre') {
-            markdown += `\`\`\`\n${content}\n\`\`\`\n`;
-          } else if (tag === 'table') {
-            markdown += this.tableToMarkdown(node) + '\n\n';
-          } else if (tag === 'hr') {
-            markdown += `---\n\n`;
-          } else if (tag === 'h1') {
-            markdown += `# ${content}\n\n`;
-          } else if (tag === 'h2') {
-            markdown += `## ${content}\n\n`;
-          } else if (tag === 'h3') {
-            markdown += `### ${content}\n\n`;
-          } else if (tag === 'h4') {
-            markdown += `#### ${content}\n\n`;
-          } else if (tag === 'h5') {
-            markdown += `##### ${content}\n\n`;
-          } else if (tag === 'h6') {
-            markdown += `###### ${content}\n\n`;
-          } else if (tag === 'a') {
-            const href = node.getAttribute('href');
-            if (href) {
-              markdown += `[${content}](${href})`;
-            } else {
-              markdown += content;
-            }
-          } else if (tag === 'br') {
-            markdown += '\n';
-          } else if (tag === 'span' && (node.classList.contains('math-inline') || node.classList.contains('katex'))) {
-            // Handle KaTeX inline math - covers both direct katex and math-inline containers
-            let latex = null;
-            
-            // Try to find LaTeX source in nested structure first
-            const mathML = node.querySelector('.katex-mathml annotation[encoding="application/x-tex"]');
-            if (mathML) {
-              latex = mathML.textContent.trim();
-            }
-            
-            // If no LaTeX source found, try alternative extraction methods
-            if (!latex) {
-              // Look for nested katex elements
-              const katexElement = node.querySelector('.katex');
-              if (katexElement) {
-                const nestedMathML = katexElement.querySelector('.katex-mathml annotation[encoding="application/x-tex"]');
-                if (nestedMathML) {
-                  latex = nestedMathML.textContent.trim();
-                }
-              }
-            }
-            
-            if (latex) {
-              markdown += `$${latex}$`;
-            } else {
-              markdown += content;
-            }
-          } else if (tag === 'span' && (node.classList.contains('math-display') || node.classList.contains('katex-display'))) {
-            // Handle KaTeX display math - covers both direct katex-display and math-display containers
-            let latex = null;
-            
-            // Try to find LaTeX source in nested structure first
-            const mathML = node.querySelector('.katex-mathml annotation[encoding="application/x-tex"]');
-            if (mathML) {
-              latex = mathML.textContent.trim();
-            }
-            
-            // If no LaTeX source found, try alternative extraction methods
-            if (!latex) {
-              const katexElement = node.querySelector('.katex');
-              if (katexElement) {
-                const nestedMathML = katexElement.querySelector('.katex-mathml annotation[encoding="application/x-tex"]');
-                if (nestedMathML) {
-                  latex = nestedMathML.textContent.trim();
-                }
-              }
-            }
-            
-            if (latex) {
-              markdown += `$$${latex}$$`;
-            } else {
-              markdown += content;
-            }
-          } else if (tag === 'div' && node.classList.contains('math-block')) {
-            // Skip math-block elements as they should be handled by platform-specific processors
-            // This prevents double processing when htmlToMarkdown is called on content containing math blocks
-            return; // Skip this node entirely
-          } else {
-            markdown += content;
+      for (const child of element.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          const text = child.textContent.replace(/\u00A0/g, ' ');
+          markdown += options.preserveWhitespace ? text : text.replace(/[\n\t]+/g, ' ');
+          continue;
+        }
+        if (child.nodeType !== Node.ELEMENT_NODE || options.skipElementCheck?.(child)) continue;
+        const tag = child.tagName.toLowerCase();
+        if (options.ignoreTags?.includes(tag)) continue;
+        if (tag === 'div' && child.classList.contains('math-block')) continue;
+        if (tag === 'span' && child.matches('.math-inline, .katex, .math-display, .katex-display')) {
+          const latex = child.querySelector('.katex-mathml annotation[encoding="application/x-tex"]')?.textContent.trim();
+          if (latex) {
+            const delimiter = child.matches('.math-display, .katex-display') ? '$$' : '$';
+            markdown += delimiter + latex + delimiter;
+            continue;
           }
         }
-      });
+        if (tag === 'table') {
+          markdown += this.tableToMarkdown(child) + '\n\n';
+          continue;
+        }
+        if (tag === 'ul' || tag === 'ol') {
+          // A nested item belongs to its own list, never both lists.
+          if (markdown && !markdown.endsWith('\n')) markdown += '\n';
+          let index = child.start ?? 1;
+          for (const li of child.querySelectorAll(':scope > li')) {
+            const marker = tag === 'ul' ? '-' : `${index++}.`;
+            const indent = ' '.repeat(marker.length + 1);
+            const body = this.htmlToMarkdown(li, options).trim().replace(/\n(?=.)/g, '\n' + indent);
+            markdown += `${marker} ${body}\n`;
+          }
+          continue;
+        }
 
+        if (tag === 'pre') {
+          const code = child.querySelector('code') || child;
+          const fence = this.codeFence(code.textContent);
+          markdown += `${fence}\n${code.textContent.trimEnd()}\n${fence}\n`;
+          continue;
+        }
+        const content = this.htmlToMarkdown(child, options);
+        if (tag === 'strong' || tag === 'b') markdown += `**${content}**`;
+        else if (tag === 'del' || tag === 's' || tag === 'strike') markdown += `~~${content}~~`;
+        else if (tag === 'em' || tag === 'i') markdown += `*${content}*`;
+        else if (tag === 'p') markdown += content + '\n\n';
+        else if (tag === 'br') markdown += '\n';
+        else if (tag === 'hr') markdown += '---\n\n';
+        else if (tag === 'code' && !child.closest('code-block')) markdown += '`' + content + '`';
+        else if (/^h[1-6]$/.test(tag)) markdown += '#'.repeat(Number(tag[1])) + ' ' + content + '\n\n';
+        else if (tag === 'a' && child.getAttribute('href')) markdown += `[${content}](${child.getAttribute('href')})`;
+        else markdown += content;
+      }
       return markdown;
     },
 
@@ -183,26 +120,16 @@
      * @returns {String} - Markdown table
      */
     tableToMarkdown: function(table) {
-      let markdown = '';
-      const rows = table.querySelectorAll('tr');
-
-      if (rows.length === 0) return markdown;
-
-      const headers = rows[0].querySelectorAll('th, td');
-      if (headers.length > 0) {
-        markdown += '| ' + Array.from(headers).map(h => h.textContent.trim()).join(' | ') + ' |\n';
-        markdown += '| ' + Array(headers.length).fill('---').join(' | ') + ' |\n';
+      const lines = [];
+      for (const row of table.rows) {
+        const cells = Array.from(row.cells, cell => cell.textContent.trim()
+          .replace(/\|/g, '\\|').replace(/\n+/g, '<br>'));
+        if (!cells.length) continue;
+        lines.push(`| ${cells.join(' | ')} |`);
+        // Some renderers put the header in the first row of tbody.
+        if (lines.length === 1) lines.push(`| ${cells.map(() => '---').join(' | ')} |`);
       }
-
-      rows.forEach((row, index) => {
-        if (index === 0 && row.querySelector('th')) return;
-        const cells = row.querySelectorAll('td');
-        if (cells.length > 0) {
-          markdown += '| ' + Array.from(cells).map(c => c.textContent.trim()).join(' | ') + ' |\n';
-        }
-      });
-
-      return markdown.trim();
+      return lines.join('\n');
     },
 
     /**
@@ -234,4 +161,4 @@
     // For CommonJS (if needed)
     module.exports = { Utils: Utils };
   }
-})(); 
+})();

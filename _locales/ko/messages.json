@@ -49,7 +49,7 @@
     "message": "개발본을 다시 불러옵니다. 잠시 후 이 페이지를 새로고침하세요."
   },
   "headerLevelLabel": {
-    "message": "헤더 레벨:",
+    "message": "제목 수준",
     "description": "Label for header level selector"
   },
   "headerH1": {
@@ -73,7 +73,7 @@
     "description": "Header level 5 option"
   },
   "labelStyleLabel": {
-    "message": "라벨 스타일:",
+    "message": "질문·답변 표기",
     "description": "Label for Q&A label style selector"
   },
   "labelStyleQA": {
@@ -241,7 +241,7 @@
     "description": "Plain URL image format option"
   },
   "imageLabelLabel": {
-    "message": "사용자 지정 이미지 라벨:",
+    "message": "이미지 라벨",
     "description": "Label for custom image label input"
   },
   "imageLabelPlaceholder": {
@@ -257,7 +257,7 @@
     "description": "Label for exclude file citations checkbox"
   },
   "excludeFileCitationsTooltip": {
-    "message": "ChatGPT가 업로드된 파일을 인용할 때 나타나는 파일 참조 배지를 제외합니다",
+    "message": "답변에 붙은 파일 인용 표시만 제외합니다. 질문에 첨부한 파일명은 남습니다.",
     "description": "Tooltip for exclude file citations option"
   },
   "includePseudoQuotesLabel": {
@@ -293,7 +293,7 @@
     "description": "Title for manual copy section"
   },
   "manualCopyInstructions": {
-    "message": "아래 버튼을 사용하여 추출된 텍스트를 복사하세요:",
+    "message": "아래 버튼을 누르거나 선택된 텍스트를 직접 복사하세요.",
     "description": "Instructions for manual copy"
   },
   "manualCopyButton": {
@@ -403,7 +403,7 @@
     "description": "Label for captured message count in capture status panel"
   },
   "preserveCaptureLabel": {
-    "message": "스크롤 중 보존",
+    "message": "스크롤한 내용 보존",
     "description": "Label for passive capture toggle"
   },
   "clearCacheButton": {

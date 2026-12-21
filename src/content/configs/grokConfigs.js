@@ -1,12 +1,7 @@
-// --- Updated grokConfigs.js (v32 - Quietly skip pending response bubbles) ---
-
-/**
- * Configuration for extracting Q&A data from Grok (grok.com)
- * Version: 32 (Quietly skip pending response bubbles)
- */
+// Grok conversation and share-page extraction.
 (function() {
   // Initialization check
-  if (window.grokConfig && window.grokConfig.version >= 32) { // Updated version check
+  if (window.grokConfig && window.grokConfig.version >= 35) {
     // console.log("Grok config already initialized (v" + window.grokConfig.version + "), skipping.");
     return;
   }
@@ -145,11 +140,14 @@
       const blockquoteElements = Array.from(blockquotes);
       
       // 3. Find code blocks to handle them separately
-      const codeBlocks = li.querySelectorAll(':scope > div.not-prose');
+      const codeBlocks = li.querySelectorAll(':scope > :is(div.not-prose, div:has(> pre > code))');
       const codeBlockElements = Array.from(codeBlocks);
       
       // 4. Clone the li to remove nested elements for clean text extraction
       const liClone = li.cloneNode(true);
+      // Preserve the user bubble's literal line breaks after detaching a list
+      // item from its original ancestors. Shared prompts can contain raw tables.
+      if (li.closest('[data-bubble-text]')) liClone.setAttribute('data-bubble-text', '');
       
       // 5. Remove nested lists and blockquotes from the clone
       nestedListElements.forEach((nestedList, index) => {
@@ -169,7 +167,7 @@
       });
       
       // 6. Replace code blocks in the clone with placeholders to preserve ordering
-      const codeBlocksInClone = liClone.querySelectorAll(':scope > div.not-prose');
+      const codeBlocksInClone = liClone.querySelectorAll(':scope > :is(div.not-prose, div:has(> pre > code))');
       codeBlockElements.forEach((codeBlock, index) => {
         const codeBlockInClone = codeBlocksInClone[index];
         if (codeBlockInClone) {
@@ -227,7 +225,7 @@
         const addCodeBlock = (codeIndex) => {
           const codeBlock = codeBlockElements[codeIndex];
           if (!codeBlock) return;
-          const innerCodeContainer = codeBlock.querySelector(window.grokConfig.selectors.assistantCodeBlockInnerContainer);
+          const innerCodeContainer = getCodeContainer(codeBlock);
           if (!innerCodeContainer) return;
           const codeItem = processCodeBlock(innerCodeContainer);
           if (!codeItem) return;
@@ -381,9 +379,21 @@
    * @param {HTMLElement} innerEl - The inner container element (`div.relative`).
    * @returns {object|null} - A structured code_block object { type: 'code_block', ... } or null.
    */
+  function getCodeContainer(block) {
+    if (block.querySelector(':scope > pre > code')) return block;
+    return block.querySelector(grokConfig.selectors.assistantCodeBlockInnerContainer);
+  }
+
   function processCodeBlock(innerEl) {
     const selectors = window.grokConfig.selectors;
     
+    // Current code cards put the language in a bdi above a sibling pre.
+    const current = innerEl.querySelector(':scope > pre > code');
+    if (current) {
+      const language = innerEl.querySelector(':scope > div bdi')?.textContent.trim().toLowerCase() || '';
+      return { type: 'code_block', language, content: current.textContent.trimEnd() };
+    }
+
     // Try original selectors first
     let langElement = innerEl.querySelector(selectors.assistantCodeBlockLang);
     let codeElement = innerEl.querySelector(selectors.assistantCodeBlockContent);
@@ -416,39 +426,31 @@
       const selectors = window.grokConfig.selectors;
       const viewerLabel = gridEl.closest('[data-testid="image-viewer"]')?.getAttribute('aria-label')?.trim();
       gridEl.querySelectorAll(selectors.assistantImageElement).forEach(imgElement => {
-          const src = imgElement.getAttribute('src');
-          if (src && !src.startsWith('data:') && !src.startsWith('blob:')) {
-              try {
-                  const imageUrl = new URL(src, window.location.origin);
-                  if (!['http:', 'https:'].includes(imageUrl.protocol)) return;
-                  const absoluteSrc = imageUrl.href;
-                  const altText = imgElement.getAttribute('alt')?.trim() || viewerLabel || "Image";
-                  const sourceLink = imgElement.closest('div[class~="group/image"]')?.querySelector('a[href]');
-                  let sourceUrl = null;
-                  let sourceLabel = null;
-                  if (sourceLink) {
-                    try {
-                      const source = new URL(sourceLink.getAttribute('href'), window.location.origin);
-                      if (['http:', 'https:'].includes(source.protocol)) {
-                        sourceUrl = source.href;
-                        sourceLabel = sourceLink.textContent?.trim() || source.hostname;
-                      }
-                    } catch (error) {
-                      // A transient source link must not discard a ready image.
-                    }
-                  }
-                  images.push({
-                      type: 'image',
-                      src: absoluteSrc,
-                      alt: altText,
-                      extractedContent: altText,
-                      sourceUrl,
-                      sourceLabel
-                  });
-              } catch (e) {
-                  console.error("[Grok Extractor] Error processing image URL:", e);
+          const absoluteSrc = QAClipper.Utils.renderedImageUrl(imgElement);
+          if (!absoluteSrc) return;
+          const altText = imgElement.getAttribute('alt')?.trim() || viewerLabel || "Image";
+          const sourceLink = imgElement.closest('div[class~="group/image"]')?.querySelector('a[href]');
+          let sourceUrl = null;
+          let sourceLabel = null;
+          if (sourceLink) {
+            try {
+              const source = new URL(sourceLink.getAttribute('href'), window.location.origin);
+              if (['http:', 'https:'].includes(source.protocol)) {
+                sourceUrl = source.href;
+                sourceLabel = sourceLink.textContent?.trim() || source.hostname;
               }
+            } catch (error) {
+              // A transient source link must not discard a ready image.
+            }
           }
+          images.push({
+              type: 'image',
+              src: absoluteSrc,
+              alt: altText,
+              extractedContent: altText,
+              sourceUrl,
+              sourceLabel
+          });
       });
       return images;
   }
@@ -609,7 +611,7 @@
           contentLines.push(`${prefix}`);
           
           // Process code block
-          const innerCodeContainer = node.querySelector(window.grokConfig.selectors.assistantCodeBlockInnerContainer);
+          const innerCodeContainer = getCodeContainer(node);
           if (innerCodeContainer) {
             const codeItem = processCodeBlock(innerCodeContainer);
             if (codeItem) {
@@ -700,7 +702,7 @@
         
         // Handle code blocks (div.not-prose elements)
         else if (node.matches(window.grokConfig.selectors.assistantCodeBlockOuterContainer)) {
-          const innerCodeContainer = node.querySelector(window.grokConfig.selectors.assistantCodeBlockInnerContainer);
+          const innerCodeContainer = getCodeContainer(node);
           if (innerCodeContainer) {
             const codeItem = processCodeBlock(innerCodeContainer);
             if (codeItem) {
@@ -773,7 +775,7 @@
               }
               // Handle code blocks that appear as direct children of <ol> (between <li> elements)
               else if (childNode.matches(window.grokConfig.selectors.assistantCodeBlockOuterContainer)) {
-                const innerCodeContainer = childNode.querySelector(window.grokConfig.selectors.assistantCodeBlockInnerContainer);
+                const innerCodeContainer = getCodeContainer(childNode);
                 if (innerCodeContainer) {
                   const codeItem = processCodeBlock(innerCodeContainer);
                   if (codeItem) {
@@ -944,7 +946,8 @@
       let parent = node.parentElement;
       
       while (parent && !shouldPreserveFormatting) {
-        if (parent.classList.contains('whitespace-pre-wrap') ||
+        if (parent.hasAttribute('data-bubble-text') ||
+            parent.classList.contains('whitespace-pre-wrap') ||
             parent.classList.contains('break-words')) {
           shouldPreserveFormatting = true;
         }
@@ -976,7 +979,7 @@
             }).join('\n') + '\n';
         }
         if (node.matches(selectors.assistantCodeBlockOuterContainer)) {
-            const innerCodeContainer = node.querySelector(selectors.assistantCodeBlockInnerContainer);
+            const innerCodeContainer = getCodeContainer(node);
             if (innerCodeContainer) {
                 const codeItem = processCodeBlock(innerCodeContainer);
                 if (codeItem) {
@@ -1051,23 +1054,8 @@
           
           const latexSource = extractKaTexSource(node);
           if (latexSource) {
-            // Check if this KaTeX is the only significant content in a paragraph
-            // If so, treat it as display math
-            const parentP = node.closest('p');
-            if (parentP) {
-              // Get all text content from the paragraph, excluding the KaTeX element
-              const paragraphClone = parentP.cloneNode(true);
-              const katexElements = paragraphClone.querySelectorAll('.katex');
-              katexElements.forEach(el => el.remove());
-              const remainingText = paragraphClone.textContent.trim();
-              
-              // If there's no other significant text, treat as display math
-              if (!remainingText) {
-                return `$$\n${latexSource}\n$$`;
-              }
-            }
-            
-            // Otherwise treat as inline math
+            // A standalone paragraph can still contain inline math. Only an
+            // explicit katex-display wrapper identifies a display formula.
             return `$${latexSource}$`;
           }
           // If we can't extract LaTeX, fall back to processing children
@@ -1081,7 +1069,7 @@
         if (tagName === 'del' || tagName === 's' || tagName === 'strike') { return `~~${content}~~`; } // Handle strikethrough
         if (tagName === 'a') { const href = node.getAttribute('href'); return href ? `[${content}](${href})` : content; }
         if (tagName === 'br') { return '\n'; } // Handle line breaks
-        if (node.matches(selectors.inlineCodeSpan)) { return `\`${node.textContent?.trim()}\``; } // Handle inline code spans
+        if (tagName === 'code' || node.matches(selectors.inlineCodeSpan)) { return `\`${node.textContent?.trim()}\``; } // Handle inline code spans
 
         // For unhandled inline elements (like spans), just return their children's content
         return content;
@@ -1098,67 +1086,36 @@
    * @returns {string} - The combined Markdown string of all child nodes.
    */
   function processChildNodes(element) {
+    // Inline boundaries do not imply spaces. Preserve the source punctuation,
+    // including suffixes in Korean, and separate actual block elements only.
     let markdown = '';
-    let needsLeadingSpace = false; // Track if the next inline content needs a leading space
-
-    if (element.childNodes) {
-      element.childNodes.forEach(child => {
-        const processedContent = processNode(child); // Gets raw content (could have leading/trailing spaces)
-        // Skip truly empty results (null, undefined, empty string), but allow results that are just a single space ' '
-        if (!processedContent && processedContent !== ' ') {
-             return;
-        }
-
-        const trimmedContent = processedContent.trim(); // Trim here for logic checks
-
-        // Handle content that was ONLY whitespace (original was ' ', trimmed is '')
-        if (!trimmedContent && processedContent === ' ') {
-            if (markdown && !markdown.endsWith(' ') && !markdown.endsWith('\n')) {
-                 needsLeadingSpace = true; // Mark that next non-space inline needs a space
-            }
-            // Don't append the space itself yet, wait for subsequent non-space content
-            return;
-        }
-
-        // Skip if trimming resulted in empty content (and it wasn't just a space)
-        if (!trimmedContent) {
-            return;
-        }
-
-
-        const currentNodeIsBlock = isBlockElement(child);
-
-        if (currentNodeIsBlock) {
-          // Ensure block elements are separated by a blank line
-           // Check if markdown has content AND doesn't already end with a double newline
-           if (markdown && !markdown.endsWith('\n\n')) {
-              // Add one newline if it ends with one, two otherwise
-              markdown += markdown.endsWith('\n') ? '\n' : '\n\n';
-           }
-          markdown += trimmedContent; // Append the trimmed block content
-          // Ensure block ends with at least one newline, preparing for next element
-           if (!markdown.endsWith('\n')) {
-               markdown += '\n';
-           }
-          needsLeadingSpace = false; // Reset space requirement after a block
-        } else { // Inline or text node
-           if (needsLeadingSpace) {
-               markdown += ' '; // Add the required leading space
-               needsLeadingSpace = false; // Reset tracker
-           } else if (markdown && !markdown.endsWith(' ') && !markdown.endsWith('\n')) {
-               // Add space if needed between previous content and this inline content,
-               // but only if the previous content wasn't already a block ending in newline.
-               markdown += ' ';
-           }
-           markdown += trimmedContent; // Append the trimmed inline content
-
-           // If the original processed content ended with a space, the next inline might need one
-           needsLeadingSpace = processedContent.endsWith(' ');
-
-        }
-      });
+    let afterBlock = false;
+    for (const child of element.childNodes || []) {
+      // Icon citations have no text and are excluded from the site's PDF,
+      // but their visible links still belong to the paragraph.
+      if (child.nodeType === Node.ELEMENT_NODE && child.matches('a[data-pdf-exclude][href][aria-label]') &&
+          !child.matches('[data-no-copy], [aria-hidden="true"]') && !child.textContent.trim()) {
+        try {
+          const link = new URL(child.href);
+          if (link.protocol === 'https:' || link.protocol === 'http:') {
+            markdown += ` [${link.hostname}](${link.href})`;
+          }
+        } catch { /* A pending source can have no usable URL yet. */ }
+        continue;
+      }
+      if (child.nodeType === Node.ELEMENT_NODE && child.matches('[role="toolbar"], [data-trace-slot], [data-no-copy], [data-pdf-exclude]')) continue;
+      const content = processNode(child);
+      if (!content) continue;
+      const block = isBlockElement(child);
+      if (block || afterBlock) {
+        if (!content.trim()) continue;
+        if (markdown.trim()) markdown = markdown.trimEnd() + '\n\n';
+        markdown += content.trim();
+      } else {
+        markdown += content;
+      }
+      afterBlock = block;
     }
-    // Final trim of the entire result
     return markdown.trim();
   }
 
@@ -1194,23 +1151,26 @@
    * @returns {string|null} - The constructed full image URL or null if input is invalid/pattern mismatch.
    */
   function getFullImageUrlFromPreview(previewUrl) {
-    if (!previewUrl) return null;
-    if (previewUrl.includes('assets.grok.com') && previewUrl.includes('/preview-image')) {
-        return previewUrl.replace('/preview-image', '/content');
-    }
-    console.warn("[Grok Extractor] User image preview URL did not match the expected pattern.");
-    return null;
+    const url = QAClipper.Utils.imageUrl(previewUrl);
+    if (!url) return null;
+    return new URL(url).hostname === 'assets.grok.com' ? url.replace('/preview-image', '/content') : url;
+  }
+
+  function getArticleAttachments(turn) {
+    if (!turn.matches('[data-testid="user-message"]')) return [];
+    const row = turn.closest('[data-user-message-row]');
+    return row?.querySelectorAll('[data-testid="user-turn-attachments"] button[aria-label]') || [];
   }
 
 
   // --- Main Configuration Object ---
   const grokConfig = {
     platformName: 'Grok',
-    version: 32, // Pending response bubbles are a normal loading state
+    version: 35,
     selectors: {
-      turnContainer: 'div.relative.group.flex.flex-col.justify-center[class*="items-"]',
-      userMessageIndicator: '.items-end',
-      assistantMessageIndicator: '.items-start',
+      turnContainer: '[role="article"][data-message-bubble]:is([data-testid="user-message"], [data-testid="assistant-message"]), div.relative.group.flex.flex-col.justify-center[class*="items-"]',
+      userMessageIndicator: '[data-testid="user-message"], .items-end',
+      assistantMessageIndicator: '[data-testid="assistant-message"], .items-start',
       messageBubble: 'div.message-bubble',
       userTextContainer: 'div.message-bubble p.break-words',
       userAttachmentChip: 'div.flex.flex-row.items-center.rounded-xl.bg-chip',
@@ -1224,12 +1184,12 @@
       assistantContentContainer: 'div.response-content-markdown',
       assistantRelevantBlocks: ':scope > :is(p.break-words, h1, h2, h3, h4, h5, h6, ol, ul, div.not-prose, div.grid, div.table-container, div.py-2, blockquote, hr, span.katex-display, div.overflow-x-auto, div.relative:has(div.table-container))',
       listItem: 'li',
-      assistantCodeBlockOuterContainer: 'div.not-prose',
+      assistantCodeBlockOuterContainer: 'div.not-prose, div:has(> pre > code)',
       assistantCodeBlockInnerContainer: ':scope > div.relative, div.not-prose > div.relative',
       assistantCodeBlockLang: ':scope > div.flex > span.font-mono.text-xs',
       assistantCodeBlockContent: ':scope > div[style*="display: block"] > code[style*="white-space: pre"]',
       assistantImageGrid: 'div.grid, div[class~="group/grok-image"]',
-      assistantImageElement: 'img.object-cover.relative, div[class~="group/image"] img.object-contain',
+      assistantImageElement: 'img.object-cover.relative, div[class~="group/image"] img.object-contain, [data-testid="generated-image-row"] button img[src]:not([aria-hidden="true"])',
       inlineCodeSpan: 'span.text-sm.px-1.rounded-sm.\\!font-mono',
       assistantTableContainer: 'div.table-container',
       assistantTable: 'table',
@@ -1250,7 +1210,12 @@
     },
 
     // --- Extraction Functions ---
-    getRole: (turnElement) => { /* ... unchanged ... */ if (!turnElement) return null; if (turnElement.matches(grokConfig.selectors.userMessageIndicator)) return 'user'; if (turnElement.matches(grokConfig.selectors.assistantMessageIndicator)) return 'assistant'; console.warn("[Grok Extractor] Could not determine role for turn:", turnElement); return null; },
+    getRole: (turnElement) => {
+      if (!turnElement) return null;
+      if (turnElement.matches(grokConfig.selectors.userMessageIndicator)) return 'user';
+      if (turnElement.matches(grokConfig.selectors.assistantMessageIndicator)) return 'assistant';
+      return null;
+    },
     /**
      * Extracts text content from a user's message bubble.
      * Handles cases where the message is split across multiple paragraph elements.
@@ -1258,6 +1223,11 @@
      * @returns {string|null} - The combined text content or null if none found.
      */
     extractUserText: (turnElement) => {
+      const text = turnElement.querySelector('[data-bubble-text]');
+      if (text) {
+        return text.querySelector('p, ol, ul, pre') ? processChildNodes(text) : text.textContent.trim() || null;
+      }
+
       const userBubble = turnElement.querySelector(grokConfig.selectors.messageBubble);
       if (!userBubble) {
         // console.warn("[Grok Extractor] User message bubble not found in turn:", turnElement);
@@ -1286,13 +1256,20 @@
     extractUserUploadedImages: (turnElement) => {
       const images = [];
       const selectors = grokConfig.selectors;
+      // Grok also emits a hidden copy of each preview beside the buttons.
+      // Each visible button represents one attachment, even for identical URLs.
+      for (const button of getArticleAttachments(turnElement)) {
+        const image = button.querySelector('img[src]:not([aria-hidden="true"])');
+        const sourceUrl = QAClipper.Utils.imageUrl(image?.getAttribute('src'));
+        if (sourceUrl) images.push({ type: 'image', sourceUrl, isPreviewOnly: true, extractedContent: 'User Uploaded Image' });
+      }
       
       turnElement.querySelectorAll(selectors.userAttachmentChip).forEach(chip => {
         // Try new structure first: figure > img
         const imgElement = chip.querySelector(selectors.userAttachmentImageElement);
         if (imgElement) {
           const src = imgElement.getAttribute('src');
-          if (src && src.includes('assets.grok.com')) {
+          if (src) {
             const fullUrl = getFullImageUrlFromPreview(src);
             if (fullUrl) {
               images.push({
@@ -1332,10 +1309,8 @@
       // Restrict this path to attachment chips so profile images are excluded.
       turnElement.querySelectorAll(selectors.currentUserAttachmentImageElement).forEach(imgElement => {
         const src = imgElement.getAttribute('src');
-        if (!src || !/^https?:\/\//i.test(src)) return;
-        const sourceUrl = src.includes('assets.grok.com') && src.includes('/preview-image')
-          ? getFullImageUrlFromPreview(src)
-          : src;
+        const sourceUrl = getFullImageUrlFromPreview(src);
+        if (!sourceUrl) return;
         images.push({
           type: 'image',
           sourceUrl,
@@ -1366,6 +1341,9 @@
       turnElement.querySelectorAll(selectors.currentUserAttachmentButton).forEach(button => {
         addFile(button.parentElement, button.querySelector('span.truncate'));
       });
+      for (const button of getArticleAttachments(turnElement)) {
+        if (!button.querySelector('img')) addFile(button.parentElement, button.previousElementSibling);
+      }
       return files;
     },
 
@@ -1380,6 +1358,30 @@
       const contentItems = [];
       const selectors = grokConfig.selectors;
       
+      // Article messages expose the final answer as a Streamdown body. Keep
+      // controls, source panels, headings for screen readers and status UI out.
+      if (turnElement.matches('[data-testid="assistant-message"][data-message-bubble]')) {
+        const bodies = turnElement.querySelectorAll('[class~="sd:space-y-4"]');
+        for (const body of bodies) {
+          if (body.parentElement.closest('[class~="sd:space-y-4"], [data-pdf-exclude], [data-no-copy], [data-trace-slot], [data-testid="conversation-trace-slot"], [role="toolbar"]')) continue;
+          for (const block of body.children) {
+            if (block.matches('[data-no-copy], [data-pdf-exclude], button')) continue;
+            if (block.matches('[data-testid="generated-image-row"]') || block.querySelector('[data-testid="generated-image-row"]')) {
+              contentItems.push(...processAssistantImageGrid(block));
+            }
+            if (block.matches('[data-markdown-table]')) {
+              QAClipper.Utils.addTextItem(contentItems, processTableToMarkdown(block));
+            } else if (block.matches('div:has(> pre > code)')) {
+              contentItems.push(processCodeBlock(block));
+            } else {
+              const text = block.hasAttribute('data-markdown-rule') ? '---' : processNode(block);
+              QAClipper.Utils.addTextItem(contentItems, text);
+            }
+          }
+        }
+        return contentItems;
+      }
+
       // Find the message bubble within the turn element
       const messageBubble = turnElement.querySelector(selectors.messageBubble);
       if (!messageBubble) {
@@ -1527,7 +1529,7 @@
                   } else {
                       // console.log("  -> div.py-2 found but no chart detected, treating as code block");
                       // Try to handle as code block
-                      const innerCodeContainer = block.querySelector(selectors.assistantCodeBlockInnerContainer);
+                      const innerCodeContainer = getCodeContainer(block);
                       if (innerCodeContainer) {
                           item = processCodeBlock(innerCodeContainer);
                           if (item) contentItems.push(item);
@@ -1537,7 +1539,7 @@
                   }
               } else {
                   // console.log("  -> Handling as Top-Level Code Block");
-                  const innerCodeContainer = block.querySelector(selectors.assistantCodeBlockInnerContainer);
+                  const innerCodeContainer = getCodeContainer(block);
                   if (innerCodeContainer) {
                       // Double-check it's not an image grid (unlikely due to order)
                       if (!block.matches(selectors.assistantImageGrid)) {

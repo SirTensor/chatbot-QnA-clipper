@@ -2,6 +2,11 @@
   if (window.top !== window || window.qaClipperPageTestControlsInitialized) return;
   window.qaClipperPageTestControlsInitialized = true;
 
+  // A development reload invalidates listeners but leaves the old host in
+  // temporary chats until this tab reconnects or navigates.
+  const previous = document.getElementById?.('qa-clipper-page-test-controls');
+  if (previous?.shadowRoot?.querySelector('section[aria-label="Clipper DEV"]')) previous.remove();
+
   function message(key, fallback) {
     return chrome.i18n.getMessage(key) || fallback;
   }

@@ -31,6 +31,18 @@
       first.role === second.role;
   }
 
+  function hasReliableId(message) {
+    if (!message.stableId) return false;
+    return message.platform === 'gemini' || message.platform === 'grok' ||
+      message.platform === 'claude' || message.stableId.startsWith('chatgpt:message:');
+  }
+
+  function isFallbackMatch(existing, incoming) {
+    if (!isSameScope(existing, incoming) || !isNearOrder(existing.orderHint, incoming.orderHint)) return false;
+    return existing.normalizedText === incoming.normalizedText ||
+      isTextExpansion(existing.normalizedText, incoming.normalizedText);
+  }
+
   function isTextExpansion(existingText, incomingText) {
     if (!existingText || !incomingText || existingText === incomingText) return false;
 
@@ -133,6 +145,8 @@
     const byStableId = new Map();
     const byMessageKey = new Map();
     const observedSuccessors = new Map();
+    const fallbackCandidates = new Set();
+    let disconnected = null;
     let sortedMessages = null;
     let sortedMessagesDirty = true;
     let sequence = 0;
@@ -170,10 +184,13 @@
     function clearIndexes() {
       byStableId.clear();
       byMessageKey.clear();
+      fallbackCandidates.clear();
+      disconnected = null;
     }
 
     function markSortedMessagesDirty() {
       sortedMessagesDirty = true;
+      disconnected = null;
     }
 
     function compareMessages(first, second) {
@@ -257,7 +274,7 @@
         firstSeenAt: input.firstSeenAt ?? now(),
         lastSeenAt: input.lastSeenAt ?? now(),
         source: input.source || 'passive-cache',
-        turnData: cloneTurnData(input.turnData)
+        turnData: input.turnData
       };
     }
 
@@ -272,23 +289,13 @@
       const messageMatch = byMessageKey.get(messageIndexKey);
       if (messageMatch) return messageMatch;
 
-      return messages.find(message => {
-        if (!isSameScope(message, incoming)) return false;
-        if (['gemini', 'grok'].includes(incoming.platform) &&
-            message.stableId && incoming.stableId && message.stableId !== incoming.stableId) return false;
-        // Redesigned ChatGPT supplies actual message UUIDs. Equal text at a reused
-        // viewport position must not merge two independently submitted messages.
-        if (incoming.platform === 'chatgpt' &&
-            message.stableId?.startsWith('chatgpt:message:') &&
-            incoming.stableId?.startsWith('chatgpt:message:') &&
-            message.stableId !== incoming.stableId) return false;
-
-        const near = isNearOrder(message.orderHint, incoming.orderHint);
-        if (!near) return false;
-
-        return message.normalizedText === incoming.normalizedText ||
-          isTextExpansion(message.normalizedText, incoming.normalizedText);
-      }) || null;
+      // A reliable new ID can only match a previously unidentified message.
+      // Scanning all prior turns here makes a long backfill quadratic.
+      const candidates = hasReliableId(incoming) ? fallbackCandidates : messages;
+      for (const candidate of candidates) {
+        if (isFallbackMatch(candidate, incoming)) return candidate;
+      }
+      return null;
     }
 
     function captureMessageInternal(input) {
@@ -304,12 +311,15 @@
       const captured = existing ? mergeMessage(existing, incoming) : incoming;
 
       if (!existing) {
+        incoming.turnData = cloneTurnData(input.turnData);
         messages.push(incoming);
         markSortedMessagesDirty();
       } else if (previousOrderHint !== captured.orderHint) {
         markSortedMessagesDirty();
       }
 
+      if (hasReliableId(captured)) fallbackCandidates.delete(captured);
+      else fallbackCandidates.add(captured);
       indexMessage(captured);
 
       return {
@@ -635,6 +645,11 @@
     }
 
     function hasDisconnectedObservedOrder() {
+      if (disconnected === null) disconnected = checkConnectivity();
+      return disconnected;
+    }
+
+    function checkConnectivity() {
       const usesObservedOrder = ['gemini', 'grok'].includes(platform) ||
         (platform === 'chatgpt' && messages.every(message => message.stableId?.startsWith('chatgpt:message:')));
       if (!usesObservedOrder || messages.length < 2) return false;

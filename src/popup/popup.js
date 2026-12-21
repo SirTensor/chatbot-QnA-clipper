@@ -1,182 +1,62 @@
-// --- Internationalization (i18n) Helper Functions ---
+const byId = id => document.getElementById(id);
+const getMessage = (key, substitutions) => chrome.i18n.getMessage(key, substitutions) || key;
+const formatFields = ['headerLevel', 'labelStyle', 'numberFormat', 'imageFormat',
+  'imageLabel', 'includePlatform', 'excludeFileCitations'];
+let savedSettings;
+let saving = Promise.resolve();
+let captureStatus = {};
+let busy = false;
+let statusTimer;
 
-/**
- * RTL (Right-to-Left) languages list
- */
-const RTL_LANGUAGES = ['ar', 'fa', 'he'];
-
-/**
- * Gets a localized message from the _locales directory
- * @param {string} messageName - The message key from messages.json
- * @param {string|string[]} [substitutions] - Optional substitution strings
- * @returns {string} The localized message
- */
-function getMessage(messageName, substitutions) {
-  return chrome.i18n.getMessage(messageName, substitutions) || messageName;
-}
-
-/**
- * Checks if the current UI language is RTL and applies dir attribute
- */
-function applyRTLDirection() {
-  const uiLanguage = (chrome.i18n.getUILanguage && chrome.i18n.getUILanguage()) || navigator.language || '';
-  const baseLang = uiLanguage.toLowerCase().split('-')[0];
-
-  if (RTL_LANGUAGES.includes(baseLang)) {
-    document.documentElement.setAttribute('dir', 'rtl');
-    document.body.classList.add('rtl');
-  } else {
-    document.documentElement.setAttribute('dir', 'ltr');
-    document.body.classList.remove('rtl');
-  }
-}
-
-function getDefaultLabelStyle() {
-  const uiLanguage = (chrome.i18n.getUILanguage && chrome.i18n.getUILanguage()) || navigator.language || '';
-  const fullLang = uiLanguage.toLowerCase().replace('-', '_');
-  const baseLang = uiLanguage.toLowerCase().split('-')[0];
-
-  // Handle Chinese variants: putonghua (Simplified) vs guoyu (Traditional)
-  if (baseLang === 'zh') {
-    if (fullLang === 'zh_tw' || fullLang === 'zh_hk' || fullLang === 'zh_mo') {
-      return 'guoyu';
-    }
-    return 'putonghua';
-  }
-
-  const languageMap = {
-    ko: 'korean',
-    ja: 'japanese',
-    vi: 'vietnamese',
-    id: 'indonesian',
-    hi: 'hindi',
-    es: 'spanish',
-    pt: 'portuguese',
-    fr: 'french',
-    de: 'german',
-    it: 'italian',
-    ru: 'russian',
-    ar: 'arabic',
-    sw: 'swahili',
-    uk: 'ukrainian',
-    nl: 'dutch',
-    pl: 'polish',
-    tr: 'turkish',
-    th: 'thai',
-    fa: 'persian',
-    he: 'hebrew',
-    fil: 'filipino'
-  };
-
-  return languageMap[baseLang] || 'qa';
-}
-
-/**
- * Reorders the label style dropdown to put user's language at the very top
- */
-function reorderLabelStyleDropdown() {
-  const select = document.getElementById('labelStyle');
-  if (!select) return;
-
-  const userStyle = getDefaultLabelStyle();
-  // Universal options - no reordering needed for these
-  const universalOptions = ['qa', 'prompt', 'short'];
-  if (universalOptions.includes(userStyle)) return;
-
-  // Find the user's option and move it to the very top
-  const userOption = select.querySelector(`option[value="${userStyle}"]`);
-  if (!userOption) return;
-
-  select.insertBefore(userOption, select.firstChild);
-}
-
-/**
- * Applies i18n translations to all elements with data-i18n attributes
- */
 function applyI18n() {
-  // Translate text content
-  document.querySelectorAll('[data-i18n]').forEach(element => {
-    const messageName = element.getAttribute('data-i18n');
-    const message = getMessage(messageName);
-    if (message) {
-      element.textContent = message;
-    }
-  });
+  const lang = clipperSettings.uiLanguage().replace('_', '-');
+  document.documentElement.lang = lang;
+  document.documentElement.dir = ['ar', 'fa', 'he'].includes(lang.split('-')[0]) ? 'rtl' : 'ltr';
+  for (const element of document.querySelectorAll('[data-i18n]')) {
+    const text = getMessage(element.dataset.i18n);
+    element.textContent = element.matches('label') ? text.replace(/\s*[:：]\s*$/, '') : text;
+  }
+  for (const element of document.querySelectorAll('[data-i18n-placeholder]')) {
+    element.placeholder = getMessage(element.dataset.i18nPlaceholder);
+  }
+  for (const element of document.querySelectorAll('[data-i18n-tooltip]')) {
+    const text = getMessage(element.dataset.i18nTooltip);
+    element.dataset.tooltip = text;
+    element.setAttribute('aria-label', text);
+  }
 
-  // Translate placeholders
-  document.querySelectorAll('[data-i18n-placeholder]').forEach(element => {
-    const messageName = element.getAttribute('data-i18n-placeholder');
-    const message = getMessage(messageName);
-    if (message) {
-      element.placeholder = message;
-    }
-  });
+  // Match the image syntax emitted by the formatter in every locale.
+  const markdownImage = byId('imageFormat').querySelector('option[value="markdown"]');
+  markdownImage.textContent = markdownImage.textContent.replace(/^\[/, '![');
 
-  // Translate tooltips (data-tooltip attributes)
-  document.querySelectorAll('[data-i18n-tooltip]').forEach(element => {
-    const messageName = element.getAttribute('data-i18n-tooltip');
-    const message = getMessage(messageName);
-    if (message) {
-      element.setAttribute('data-tooltip', message);
-    }
-  });
+  const select = byId('labelStyle');
+  const preferred = clipperSettings.defaultLabelStyle();
+  if (preferred !== 'qa') select.prepend(select.querySelector(`option[value="${preferred}"]`));
 }
 
-/**
- * Creates a single tooltip element and positions it so it never overflows the popup
- */
 function setupHelpTooltips() {
-  const icons = Array.from(document.querySelectorAll('.help-icon'));
-  if (!icons.length) return;
-
-  const tooltip = document.createElement('div');
-  tooltip.className = 'help-tooltip';
-  document.body.appendChild(tooltip);
-
-  const margin = 8;
-
-  const hideTooltip = () => {
-    tooltip.classList.remove('visible');
-  };
-
-  const positionTooltip = (target) => {
-    const iconRect = target.getBoundingClientRect();
-    const tooltipRect = tooltip.getBoundingClientRect();
-    const viewportWidth = window.innerWidth;
-    const viewportHeight = window.innerHeight;
-
-    let left = iconRect.left + (iconRect.width / 2) - (tooltipRect.width / 2);
-    left = Math.max(margin, Math.min(viewportWidth - tooltipRect.width - margin, left));
-
-    let top = iconRect.bottom + margin;
-    if (top + tooltipRect.height + margin > viewportHeight) {
-      top = iconRect.top - tooltipRect.height - margin;
-    }
-    top = Math.max(margin, Math.min(viewportHeight - tooltipRect.height - margin, top));
-
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${top}px`;
-  };
-
-  const showTooltip = (event) => {
-    const icon = event.currentTarget;
-    const text = icon.getAttribute('data-tooltip');
-    if (!text) return;
-    tooltip.textContent = text;
-    positionTooltip(icon);
-    tooltip.classList.add('visible');
-  };
-
-  icons.forEach(icon => {
-    icon.setAttribute('tabindex', '0');
-    icon.addEventListener('mouseenter', showTooltip);
-    icon.addEventListener('mouseleave', hideTooltip);
-    icon.addEventListener('focus', showTooltip);
-    icon.addEventListener('blur', hideTooltip);
-  });
+  const tip = byId('tooltip');
+  const hide = () => { tip.hidden = true; };
+  for (const target of document.querySelectorAll('[data-tooltip]')) {
+    const show = () => {
+      if (target.disabled) return;
+      tip.textContent = target.dataset.tooltip;
+      tip.hidden = false;
+      const bounds = target.getBoundingClientRect();
+      const left = bounds.left + (bounds.width - tip.offsetWidth) / 2;
+      const above = bounds.top - tip.offsetHeight - 6;
+      tip.style.left = Math.max(8, Math.min(left, innerWidth - tip.offsetWidth - 8)) + 'px';
+      tip.style.top = (above > 8 ? above : bounds.bottom + 6) + 'px';
+    };
+    target.addEventListener('mouseenter', show);
+    target.addEventListener('focus', show);
+    target.addEventListener('mouseleave', hide);
+    target.addEventListener('blur', hide);
+    target.addEventListener('click', target.classList.contains('help-icon') ? show : hide);
+  }
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') hide(); });
+  document.addEventListener('scroll', hide);
 }
-
-// --- Settings Management Functions ---
 
 async function setupPageTestControlsSetting() {
   const group = document.getElementById('pageTestSettings');
@@ -208,329 +88,219 @@ async function setupPageTestControlsSetting() {
   }
 }
 
-/**
- * Save format settings to storage whenever they change
- */
+function updateStatus(message, tone = '', temporary = false) {
+  const status = byId('status');
+  clearTimeout(statusTimer);
+  status.textContent = message || '';
+  status.dataset.tone = tone;
+  status.hidden = !message;
+  if (temporary) statusTimer = setTimeout(() => updateStatus(''), 3500);
+}
+
+function reportError(error) {
+  updateStatus(getMessage('statusError', error.message || getMessage('errorCommunication')), 'error');
+}
+
+function updatePreview() {
+  const level = Number(byId('headerLevel').value);
+  const style = byId('labelStyle').value;
+  const question = formatter.getLabelByStyle(style, 'question');
+  for (const option of byId('numberFormat').options) {
+    option.title = getMessage(option.dataset.i18n);
+    option.textContent = question + formatter.getNumberFormat(option.value, 1);
+  }
+  const number = formatter.getNumberFormat(byId('numberFormat').value, 1);
+  const headings = ['question', 'answer'].map(type => {
+    const item = document.createElement('span');
+    item.textContent = `${'#'.repeat(level)} ${formatter.getLabelByStyle(style, type)}${number}`;
+    return item;
+  });
+  byId('headingPreview').replaceChildren(...headings);
+  byId('imageLabel').disabled = byId('imageFormat').value === 'plain';
+}
+
+function displaySettings(settings) {
+  for (const id of formatFields) {
+    const field = byId(id);
+    if (field.type === 'checkbox') field.checked = settings[id];
+    else {
+      field.value = settings[id];
+      if (field.tagName === 'SELECT' && field.selectedIndex < 0) field.value = clipperSettings.resolve()[id];
+    }
+  }
+  updatePreview();
+}
+
+async function loadSettings() {
+  const stored = await chrome.storage.local.get('formatSettings');
+  savedSettings = clipperSettings.resolve(stored.formatSettings);
+  displaySettings(savedSettings);
+  byId('settings').disabled = false;
+  for (const id of formatFields) {
+    byId(id).addEventListener(id === 'imageLabel' ? 'input' : 'change', saveSettings);
+  }
+}
+
 function saveSettings() {
-  const settings = {
-    headerLevel: document.getElementById('headerLevel').value,
-    labelStyle: document.getElementById('labelStyle').value,
-    numberFormat: document.getElementById('numberFormat').value,
-    imageFormat: document.getElementById('imageFormat').value,
-    imageLabel: document.getElementById('imageLabel').value,
-    includePlatform: document.getElementById('includePlatform').checked,
-    excludeFileCitations: document.getElementById('excludeFileCitations').checked,
-    includePseudoQuotes: document.getElementById('includePseudoQuotes').checked
-  };
-
-  // Save to local storage
-  chrome.storage.local.set({ formatSettings: settings }, () => {
-    // console.log('Saved settings:', settings);
-  });
-  return settings;
-}
-
-/**
- * Function to show manual copy UI when automatic clipboard fails
- * @param {string} text - The text to display for manual copying
- */
-function showManualCopyUI(text) {
-  if (!text) return;
-  
-  // Hide normal UI and show manual copy UI
-  document.getElementById('normalUI').style.display = 'none';
-  document.getElementById('manualCopyUI').style.display = 'block';
-  
-  // Set the text content
-  document.getElementById('extractedTextArea').value = text;
-}
-
-function hideManualCopyUI({ clearText = true } = {}) {
-  const textArea = document.getElementById('extractedTextArea');
-  if (clearText && textArea) {
-    textArea.value = '';
+  // Preserve legacy options that are no longer exposed in the popup.
+  const next = { ...savedSettings };
+  for (const id of formatFields) {
+    const field = byId(id);
+    next[id] = field.type === 'checkbox' ? field.checked : field.value;
   }
-
-  document.getElementById('manualCopyUI').style.display = 'none';
-  document.getElementById('normalUI').style.display = 'block';
-}
-
-/**
- * Update the displayed shortcut from Chrome's commands API
- */
-function updateShortcutDisplay() {
-  chrome.commands.getAll((commands) => {
-    const extractCommand = commands.find(cmd => cmd.name === 'trigger-extraction');
-    const shortcutElement = document.getElementById('currentShortcut');
-    
-    if (extractCommand && extractCommand.shortcut) {
-      shortcutElement.textContent = extractCommand.shortcut;
-    } else {
-      shortcutElement.textContent = getMessage('shortcutNotSet');
-    }
+  updatePreview();
+  const write = saving.then(async () => {
+    await chrome.storage.local.set({ formatSettings: next });
+    savedSettings = next;
+  }).catch(error => {
+    if (saving === write) displaySettings(savedSettings);
+    reportError(error);
   });
+  saving = write;
 }
 
-/**
- * Function to update status message
- * @param {string} message - The status message to display
- */
-function updateStatus(message) {
-  const statusDiv = document.getElementById('status');
-  if (statusDiv) {
-    statusDiv.textContent = message;
-  }
-}
-
-function getPlatformDisplayName(platform) {
-  const names = {
-    chatgpt: 'ChatGPT',
-    gemini: 'Gemini',
-    claude: 'Claude',
-    grok: 'Grok'
-  };
-  return names[platform] || getMessage('platformUnknown');
-}
-
-let lastCaptureStatus = {};
-
-function updateCaptureStatusUI(status = {}) {
-  lastCaptureStatus = status;
-
-  const capturePanel = document.querySelector('.capture-panel');
-  const platformName = document.getElementById('platformName');
-  const capturedCount = document.getElementById('capturedCount');
-  const preserveToggle = document.getElementById('preserveToggle');
-  const fullScanButton = document.getElementById('fullScanButton');
-  const stopScanButton = document.getElementById('stopScanButton');
-
-  const platform = status.platform || 'unknown';
+function updateCaptureStatusUI(status) {
+  captureStatus = status;
+  const panel = document.querySelector('.capture-panel');
+  const supported = status.cacheSupported === true;
+  const scanning = status.scanRunning === true;
   const count = Number(status.capturedCount || 0);
-  const scanRunning = status.scanRunning === true;
-  const showCachePanel = status.cacheSupported === true;
-  const fullScanAvailable = showCachePanel && status.fullScanAvailable !== false;
+  panel.hidden = byId('preserveRow').hidden = !supported;
+  panel.dataset.state = !count ? 'empty' : status.mayBeIncomplete ? 'partial' : 'ready';
+  byId('platformName').textContent = platformNames[status.platform] || '';
+  byId('capturedCount').textContent = getMessage('captureMessageCount', String(count));
+  byId('copyButton').disabled = !supported || scanning || busy;
+  byId('fullScanButton').hidden = !supported || status.fullScanAvailable === false || scanning;
+  byId('fullScanButton').disabled = busy;
+  byId('stopScanButton').hidden = !scanning;
+  byId('clearCacheButton').disabled = !count || scanning || busy;
+  byId('preserveToggle').checked = status.passiveEnabled !== false;
+  byId('preserveToggle').disabled = scanning || busy;
+}
 
-  if (capturePanel) {
-    capturePanel.hidden = !showCachePanel;
-  }
-
-  if (platformName) platformName.textContent = getPlatformDisplayName(platform);
-  if (capturedCount) capturedCount.textContent = getMessage('captureMessageCount', String(count));
-  if (preserveToggle) preserveToggle.checked = status.passiveEnabled !== false;
-
-  if (fullScanButton) {
-    fullScanButton.hidden = !fullScanAvailable || scanRunning;
-  }
-
-  if (stopScanButton) {
-    stopScanButton.hidden = !fullScanAvailable || !scanRunning;
+async function refreshCaptureStatus(snapshotOnly = false) {
+  try {
+    const response = await chrome.runtime.sendMessage({ action: 'get-capture-status', snapshotOnly });
+    if (response?.status) updateCaptureStatusUI(response.status);
+    if (!response?.success && !snapshotOnly) updateStatus(response?.error || getMessage('errorCommunication'), 'error');
+  } catch (error) {
+    reportError(error);
   }
 }
 
-function refreshCaptureStatus() {
-  chrome.runtime.sendMessage({ action: 'get-capture-status' }, (response) => {
-    if (chrome.runtime.lastError) return;
-    if (response && response.status) {
-      updateCaptureStatusUI(response.status);
+function displayResult(result) {
+  if (result.status) updateCaptureStatusUI(result.status);
+  if (!byId('manualCopyUI').hidden) return;
+  const warning = result.success && result.status?.mayBeIncomplete;
+  const tone = warning ? 'warning' : result.success ? 'success' : result.stopped ? '' : 'error';
+  const message = result.busy ? getMessage('statusWaitDebounce') : result.message || result.error;
+  updateStatus(message, tone, result.success && !warning);
+}
+
+async function startCopy(scan) {
+  if (busy) return;
+  busy = true;
+  updateCaptureStatusUI({ ...captureStatus, scanRunning: scan });
+  try {
+    // A failed save has already restored the last known settings.
+    await saving;
+    updateStatus(getMessage(scan ? 'statusFullScanRunning' : 'statusExtracting'));
+    const action = scan ? 'start-full-scan' : 'start-extraction';
+    const result = await chrome.runtime.sendMessage({ action });
+    displayResult(result || { error: getMessage('statusStartError') });
+  } catch (error) {
+    reportError(error);
+  } finally {
+    busy = false;
+    byId('stopScanButton').disabled = false;
+    updateCaptureStatusUI({ ...captureStatus, scanRunning: false });
+  }
+}
+
+async function changeCapture(request, successKey) {
+  try {
+    const result = await chrome.runtime.sendMessage(request);
+    if (result?.status) updateCaptureStatusUI(result.status);
+    if (!result?.success) {
+      updateCaptureStatusUI(captureStatus);
+      updateStatus(result?.error || getMessage('errorCommunication'), 'error');
+    } else if (successKey) {
+      updateStatus(getMessage(successKey), '', true);
     }
-  });
+  } catch (error) {
+    updateCaptureStatusUI(captureStatus);
+    reportError(error);
+  }
 }
 
-// --- Initialize Popup ---
+function showManualCopy(text) {
+  byId('normalUI').hidden = !!text;
+  byId('manualCopyUI').hidden = !text;
+  byId('extractedTextArea').value = text || '';
+  if (text) {
+    updateStatus('');
+    byId('extractedTextArea').select();
+  }
+}
 
-// Load saved settings when popup opens
 document.addEventListener('DOMContentLoaded', () => {
-  setupPageTestControlsSetting();
-  // Apply RTL direction if needed
-  applyRTLDirection();
-  // Apply i18n translations
   applyI18n();
-  // Reorder label style dropdown to put user's language at top
-  reorderLabelStyleDropdown();
   setupHelpTooltips();
-
-  // Load settings
-  chrome.storage.local.get('formatSettings', (data) => {
-    const defaultLabelStyle = getDefaultLabelStyle();
-
-    if (data.formatSettings) {
-      document.getElementById('headerLevel').value = data.formatSettings.headerLevel || '2';
-      document.getElementById('labelStyle').value = data.formatSettings.labelStyle || defaultLabelStyle;
-      document.getElementById('numberFormat').value = data.formatSettings.numberFormat || 'space';
-
-      document.getElementById('includePlatform').checked = data.formatSettings.includePlatform || false;
-      document.getElementById('excludeFileCitations').checked = data.formatSettings.excludeFileCitations !== undefined ? data.formatSettings.excludeFileCitations : true;
-      document.getElementById('includePseudoQuotes').checked = data.formatSettings.includePseudoQuotes || false;
-
-      // Set image format options if they exist
-      if (data.formatSettings.imageFormat) {
-        document.getElementById('imageFormat').value = data.formatSettings.imageFormat;
-      }
-
-      if (data.formatSettings.imageLabel) {
-        document.getElementById('imageLabel').value = data.formatSettings.imageLabel;
-      }
-    } else {
-      // No saved settings - set defaults including excludeFileCitations checked
-      document.getElementById('excludeFileCitations').checked = true;
-      document.getElementById('labelStyle').value = defaultLabelStyle;
-    }
-  });
-  
-  // Update the shortcut display
-  updateShortcutDisplay();
+  setupPageTestControlsSetting();
+  loadSettings().catch(reportError);
   refreshCaptureStatus();
-  setInterval(refreshCaptureStatus, 1500);
-  
-  // Add change listeners to all selects
-  document.getElementById('headerLevel').addEventListener('change', saveSettings);
-  document.getElementById('labelStyle').addEventListener('change', saveSettings);
-  document.getElementById('numberFormat').addEventListener('change', saveSettings);
-  document.getElementById('imageFormat').addEventListener('change', saveSettings);
-  document.getElementById('imageLabel').addEventListener('change', saveSettings);
-  document.getElementById('imageLabel').addEventListener('input', saveSettings);
+  // Poll only cached metadata. Reopening the popup or pressing Copy refreshes the DOM.
+  setInterval(() => {
+    if (!document.hidden && byId('manualCopyUI').hidden && captureStatus.cacheSupported) refreshCaptureStatus(true);
+  }, 1500);
 
-  document.getElementById('includePlatform').addEventListener('change', saveSettings);
-  document.getElementById('excludeFileCitations').addEventListener('change', saveSettings);
-  document.getElementById('includePseudoQuotes').addEventListener('change', saveSettings);
-  
-  // Add click handler for the shortcut config link
-  document.getElementById('shortcutConfigLink').addEventListener('click', (e) => {
-    e.preventDefault();
-    // Open Chrome's extensions shortcut page
+  chrome.commands.getAll(commands => {
+    const shortcut = commands.find(command => command.name === 'trigger-extraction')?.shortcut;
+    byId('currentShortcut').textContent = shortcut || getMessage('shortcutNotSet');
+    if (shortcut) byId('shortcutConfigLink').setAttribute('aria-label', `${getMessage('shortcutConfigLink')} (${shortcut})`);
+  });
+  byId('shortcutConfigLink').addEventListener('click', () => {
     chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
   });
 
-  document.getElementById('preserveToggle').addEventListener('change', (event) => {
-    chrome.runtime.sendMessage({
-      action: 'set-passive-capture-enabled',
-      enabled: event.target.checked
-    }, (response) => {
-      if (chrome.runtime.lastError) {
-        updateStatus(getMessage('statusError', chrome.runtime.lastError.message));
-        return;
-      }
-      if (response && response.status) updateCaptureStatusUI(response.status);
-    });
+  byId('preserveToggle').addEventListener('change', event => {
+    changeCapture({ action: 'set-passive-capture-enabled', enabled: event.target.checked });
   });
-
-  document.getElementById('clearCacheButton').addEventListener('click', () => {
-    chrome.runtime.sendMessage({ action: 'clear-capture-cache' }, (response) => {
-      if (chrome.runtime.lastError) {
-        updateStatus(getMessage('statusError', chrome.runtime.lastError.message));
-        return;
-      }
-      if (response && response.status) updateCaptureStatusUI(response.status);
-      updateStatus(response && response.success ? getMessage('statusCapturedCleared') : (response?.error || getMessage('statusClearCapturedError')));
-    });
+  byId('clearCacheButton').addEventListener('click', () => {
+    changeCapture({ action: 'clear-capture-cache' }, 'statusCapturedCleared');
   });
-
-  document.getElementById('fullScanButton').addEventListener('click', () => {
-    updateStatus(getMessage('statusFullScanRunning'));
-    updateCaptureStatusUI({ ...lastCaptureStatus, scanRunning: true, passiveEnabled: document.getElementById('preserveToggle').checked });
-
-    chrome.runtime.sendMessage({ action: 'start-full-scan' }, (response) => {
-      if (chrome.runtime.lastError) {
-        updateStatus(getMessage('statusError', chrome.runtime.lastError.message));
-        refreshCaptureStatus();
-        return;
-      }
-
-      if (response && response.status) updateCaptureStatusUI(response.status);
-      updateStatus(response && response.success ? (response.message || getMessage('statusCopied')) : (response?.error || getMessage('statusFullScanFailed')));
-      refreshCaptureStatus();
-    });
-  });
-
-  document.getElementById('stopScanButton').addEventListener('click', () => {
+  byId('copyButton').addEventListener('click', () => startCopy(false));
+  byId('fullScanButton').addEventListener('click', () => startCopy(true));
+  byId('stopScanButton').addEventListener('click', async () => {
+    byId('stopScanButton').disabled = true;
     updateStatus(getMessage('statusStoppingFullScan'));
-    chrome.runtime.sendMessage({ action: 'stop-full-scan' }, (response) => {
-      if (chrome.runtime.lastError) {
-        updateStatus(getMessage('statusError', chrome.runtime.lastError.message));
-        return;
-      }
-      if (response && response.status) updateCaptureStatusUI(response.status);
-      updateStatus(response && response.success ? getMessage('statusFullScanStopped') : (response?.error || getMessage('statusStopFullScanError')));
-      refreshCaptureStatus();
-    });
+    await changeCapture({ action: 'stop-full-scan' }, 'statusFullScanStopped');
+    byId('stopScanButton').disabled = false;
   });
-  
-  // Handle the copy button click
-  document.getElementById('copyButton').addEventListener('click', () => {
-    updateStatus(getMessage('statusExtracting'));
-    
-    // Just send a message to the background script to start extraction
-    chrome.runtime.sendMessage({ action: 'start-extraction' }, (response) => {
-      if (chrome.runtime.lastError) {
-        updateStatus(getMessage('statusError', chrome.runtime.lastError.message));
-        return;
-      }
-      
-      // Don't update status here - wait for extraction-complete message instead
-      if (!response || !response.success) {
-        if (response && response.error === 'Ignoring rapid trigger (debounce)') {
-          updateStatus(getMessage('statusWaitDebounce'));
-        } else if (response && response.error) {
-          updateStatus(getMessage('statusError', response.error));
-        } else {
-          updateStatus(getMessage('statusStartError'));
-        }
-      }
-    });
-  });
-  
-  // Add event listeners for manual copy UI
-  document.getElementById('manualCopyButton').addEventListener('click', () => {
-    const textArea = document.getElementById('extractedTextArea');
-    textArea.select();
-    const copied = document.execCommand('copy');
-    if (!copied) {
-      updateStatus(getMessage('toastClipboardFailed'));
+  byId('manualCopyButton').addEventListener('click', () => {
+    byId('extractedTextArea').select();
+    if (!document.execCommand('copy')) {
+      updateStatus(getMessage('toastClipboardFailed'), 'error');
       return;
     }
-
-    updateStatus(getMessage('statusCopied'));
-    
-    // Return to normal UI after brief delay
-    setTimeout(() => {
-      hideManualCopyUI();
-    }, 1500);
+    showManualCopy('');
+    updateStatus(getMessage('statusCopied'), 'success', true);
   });
-  
-  document.getElementById('backButton').addEventListener('click', () => {
-    hideManualCopyUI();
+  byId('backButton').addEventListener('click', () => {
+    showManualCopy('');
+    updateStatus('');
   });
 });
 
-// --- Runtime Message Listener ---
-
-// Listen for runtime messages from background script
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((request, sender, respond) => {
   if (request.action === 'clipboard-failed' && request.text) {
-    showManualCopyUI(request.text);
-    sendResponse({ success: true });
+    showManualCopy(request.text);
+  } else if (request.action === 'extraction-complete' || request.action === 'full-scan-complete') {
+    // A popup that started the operation receives the result directly.
+    if (!busy) displayResult(request);
+  } else {
+    return false;
   }
-  
-  // Handle extraction complete message
-  if (request.action === 'extraction-complete') {
-    if (request.status) {
-      updateCaptureStatusUI(request.status);
-    }
-    if (request.success) {
-      updateStatus(request.message || getMessage('statusCopied'));
-    } else {
-      updateStatus(getMessage('statusError', request.message || 'Extraction failed'));
-    }
-    sendResponse({ received: true });
-  }
-
-  if (request.action === 'full-scan-complete') {
-    if (request.status) {
-      updateCaptureStatusUI(request.status);
-    }
-    updateStatus(request.message || (request.success ? getMessage('statusCopied') : getMessage('statusFullScanFailed')));
-    sendResponse({ received: true });
-  }
-  
-  return true;
+  respond({ received: true });
+  return false;
 });

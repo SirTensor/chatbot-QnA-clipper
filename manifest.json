@@ -51,9 +51,14 @@
         "src/content/captureCache.js",
         "src/content/extractor.js",
         "src/content/configs/chatgptConfigs.js",
+        "src/content/configs/geminiMath.js",
         "src/content/configs/geminiConfigs.js",
         "src/content/configs/claudeConfigs.js",
         "src/content/configs/grokConfigs.js",
+        "src/content/viewport.js",
+        "src/content/copySnapshot.js",
+        "src/content/passiveCapture.js",
+        "src/content/fullScan.js",
         "src/content/content.js",
         "src/content/pageTestControls.js"
       ]
