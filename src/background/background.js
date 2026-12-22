@@ -255,8 +255,14 @@ function matchesExtensionHostPattern(pattern, urlObject) {
 }
 
 function isSupportedTabUrl(tabUrl) {
+  let urlObject;
   try {
-    const urlObject = new URL(tabUrl);
+    urlObject = new URL(tabUrl);
+  } catch {
+    // A tab may not expose its URL yet.
+    return false;
+  }
+  try {
     return getSupportedHostPatterns().some((pattern) => matchesExtensionHostPattern(pattern, urlObject));
   } catch (error) {
     console.error("Error checking supported URL pattern:", error);

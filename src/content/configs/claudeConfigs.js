@@ -2,7 +2,7 @@
 
 (function() {
   // Initialization check to prevent re-running the script if already loaded
-  if (window.claudeConfig && window.claudeConfig.version >= 25) {
+  if (window.claudeConfig && window.claudeConfig.version >= 26) {
     // console.log("Claude config already initialized (v" + window.claudeConfig.version + "), skipping.");
     return;
   }
@@ -538,7 +538,7 @@
     if (thead) {
       const headerRow = thead.querySelector(':scope > tr');
       if (headerRow) {
-        const headerCells = Array.from(headerRow.querySelectorAll(':scope > th'));
+        const headerCells = Array.from(headerRow.querySelectorAll(':scope > th, :scope > td'));
         columnCount = headerCells.length;
         if (columnCount > 0) {
           const headerContent = headerCells.map(th => {
@@ -555,12 +555,12 @@
       }
     }
 
-    if (columnCount === 0) {
-      console.warn("[Claude Extractor v7] Table has no header (thead > tr > th). Trying fallback to first row.");
-      // If there is no header, attempt to use the first row as the header
+    // An empty thead can precede a body that already contains the header.
+    const useFirstBodyRow = columnCount === 0;
+    if (useFirstBodyRow) {
       const firstRow = tableElement.querySelector(':scope > tbody > tr:first-child');
       if (firstRow) {
-        const cells = Array.from(firstRow.querySelectorAll(':scope > td'));
+        const cells = Array.from(firstRow.querySelectorAll(':scope > th, :scope > td'));
         columnCount = cells.length;
         if (columnCount > 0) {
           const firstRowContent = cells.map(td => {
@@ -576,7 +576,9 @@
     }
 
     if (columnCount === 0) {
-      console.warn("[Claude Extractor v7] Cannot determine table structure. Skipping.");
+      if (tableElement.textContent?.trim()) {
+        console.warn("[Claude Extractor v7] Cannot determine table structure. Skipping.");
+      }
       return null;
     }
 
@@ -584,12 +586,11 @@
     const tbody = tableElement.querySelector(':scope > tbody');
     if (tbody) {
       const bodyRows = tbody.querySelectorAll(':scope > tr');
-      // If thead was absent and the first row was used as header, skip the first row
-      const startIdx = markdownRows.length === 2 && !thead ? 1 : 0;
+      const startIdx = useFirstBodyRow ? 1 : 0;
       
       for (let i = startIdx; i < bodyRows.length; i++) {
         const row = bodyRows[i];
-        const cells = Array.from(row.querySelectorAll(':scope > td'));
+        const cells = Array.from(row.querySelectorAll(':scope > th, :scope > td'));
         
         // Check if the number of cells matches the column count
         if (cells.length === columnCount) {
@@ -600,17 +601,13 @@
             }).trim().replace(/\|/g, '\\|').replace(/\n+/g, '<br>'); // Escape pipes and convert line breaks to <br> for markdown table cells
           });
           markdownRows.push(`| ${cellContent.join(' | ')} |`);
-        } else {
+        } else if (row.textContent?.trim()) {
           console.warn("[Claude Extractor v7] Table row skipped due to column count mismatch:", cells.length, "vs", columnCount);
         }
       }
     }
 
-    // Check if there is at least a header + separator + data row
-    const markdownTable = markdownRows.length > 2 ? markdownRows.join('\n') : null;
-    // console.log("[Claude Extractor v7] Generated Markdown table:", markdownTable);
-    
-    return markdownTable ? { type: 'text', content: markdownTable } : null;
+    return { type: 'text', content: markdownRows.join('\n') };
   }
 
    /**
@@ -1044,7 +1041,7 @@
   // --- Main Configuration Object ---
   const claudeConfig = {
     platformName: 'Claude',
-    version: 25,
+    version: 26,
     selectors: {
       // Container for a single turn (user or assistant)
       turnContainer: 'article[role="article"][aria-posinset]:has([data-testid="user-message"], [data-testid="assistant-message"]), div[data-test-render-count]',

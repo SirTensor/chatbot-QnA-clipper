@@ -575,7 +575,8 @@
 
     await wait(OPTIMISTIC_COPY_RECHECK_MS);
     if (!hasExtensionContext() || result.status.conversationKey !== getConversationKey(identifyPlatform())) {
-      throw new Error(getMessage('toastNoConversationYet'));
+      // Navigation cancels the pending copy. Never return the previous chat.
+      return null;
     }
     return composeConversationForCopy(settings);
   }
@@ -792,8 +793,8 @@
           let result = await composeConversationForCopy(settings);
           result = await recheckOptimisticTopBeforeCopy(result, settings);
           if (!hasExtensionContext()) return;
-          if (!result.data.conversationTurns.length) {
-            sendResponse({ error: getMessage('toastNoConversationYet'), status: result.status });
+          if (!result || !result.data.conversationTurns.length) {
+            sendResponse({ error: getMessage('toastNoConversationYet'), status: result?.status || getStatusSnapshot() });
             return;
           }
           sendResponse(result);

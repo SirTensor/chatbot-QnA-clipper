@@ -1,7 +1,7 @@
 // Grok conversation and share-page extraction.
 (function() {
   // Initialization check
-  if (window.grokConfig && window.grokConfig.version >= 35) {
+  if (window.grokConfig && window.grokConfig.version >= 36) {
     // console.log("Grok config already initialized (v" + window.grokConfig.version + "), skipping.");
     return;
   }
@@ -467,9 +467,11 @@
           : tableElement.querySelector('table');
       
       if (!table) {
-                      console.warn("[Grok Extractor v10] No table found in element:", getElementLogInfo(tableElement));
-            return null;
-        }
+          if (tableElement.textContent?.trim()) {
+              console.warn("[Grok Extractor v10] No table found in element:", getElementLogInfo(tableElement));
+          }
+          return null;
+      }
 
         const rows = [];
         let columnCount = 0;
@@ -479,7 +481,7 @@
       if (thead) {
           const headerRow = thead.querySelector('tr');
           if (headerRow) {
-              const headerCells = Array.from(headerRow.querySelectorAll('th'));
+              const headerCells = Array.from(headerRow.cells);
               columnCount = headerCells.length;
               
               if (columnCount > 0) {
@@ -503,7 +505,7 @@
       if (columnCount === 0) {
           const firstRow = table.querySelector('tbody > tr');
           if (firstRow) {
-              columnCount = firstRow.querySelectorAll('td').length;
+              columnCount = firstRow.cells.length;
               // Create a default header row with empty cells
               if (columnCount > 0) {
                   rows.push(`| ${Array(columnCount).fill('').join(' | ')} |`);
@@ -513,16 +515,18 @@
       }
 
       if (columnCount === 0) {
-                      console.warn("[Grok Extractor v10] Could not determine column count for table:", getTableLogInfo(table));
-            return null;
-        }
+          if (table.textContent?.trim()) {
+              console.warn("[Grok Extractor v10] Could not determine column count for table:", getTableLogInfo(table));
+          }
+          return null;
+      }
 
       // Process Table Body (tbody)
       const tbody = table.querySelector('tbody');
       if (tbody) {
-          const bodyRows = tbody.querySelectorAll('tr');
+          const bodyRows = tbody.querySelectorAll(':scope > tr');
           bodyRows.forEach(row => {
-              const cells = Array.from(row.querySelectorAll('td'));
+              const cells = Array.from(row.cells);
               
               // Skip empty rows
               if (cells.length === 0) return;
@@ -885,7 +889,9 @@
     }
     
     if (!title) {
-      console.warn('[Grok Extractor] No title found for interactive block:', getElementLogInfo(interactiveContainer));
+      if (interactiveContainer.textContent?.trim()) {
+        console.warn('[Grok Extractor] No title found for interactive block:', getElementLogInfo(interactiveContainer));
+      }
       return null;
     }
     
@@ -1166,7 +1172,7 @@
   // --- Main Configuration Object ---
   const grokConfig = {
     platformName: 'Grok',
-    version: 35,
+    version: 36,
     selectors: {
       turnContainer: '[role="article"][data-message-bubble]:is([data-testid="user-message"], [data-testid="assistant-message"]), div.relative.group.flex.flex-col.justify-center[class*="items-"]',
       userMessageIndicator: '[data-testid="user-message"], .items-end',
@@ -1541,13 +1547,8 @@
                   // console.log("  -> Handling as Top-Level Code Block");
                   const innerCodeContainer = getCodeContainer(block);
                   if (innerCodeContainer) {
-                      // Double-check it's not an image grid (unlikely due to order)
-                      if (!block.matches(selectors.assistantImageGrid)) {
-                           item = processCodeBlock(innerCodeContainer); // Get structured code data
-                           if (item) contentItems.push(item); // Add the code_block item
-                      } else {
-                           console.warn("  -> Element matched both image grid and code block outer container, prioritizing image grid (already handled).");
-                      }
+                      item = processCodeBlock(innerCodeContainer);
+                      if (item) contentItems.push(item);
                   } else {
                        // console.log("  -> 'div.not-prose' found, but no inner code container. Skipping as code block.");
                   }
@@ -1566,8 +1567,6 @@
                   if (tableMarkdown) {
                       // Add the table markdown as a text item
                       QAClipper.Utils.addTextItem(contentItems, tableMarkdown);
-                  } else {
-                      console.warn("  -> Failed to convert table to markdown:", getTableLogInfo(tableElement));
                   }
                   processedElements.add(block);
                   processedElements.add(tableElement);
@@ -1587,8 +1586,6 @@
                       const tableMarkdown = processTableToMarkdown(tableContainer);
                       if (tableMarkdown) {
                           QAClipper.Utils.addTextItem(contentItems, tableMarkdown);
-                      } else {
-                          console.warn("  -> Failed to convert table to markdown:", getTableLogInfo(tableElement));
                       }
                       processedElements.add(block);
                       processedElements.add(tableContainer);
@@ -1695,9 +1692,11 @@
           }
           // --- Fallback / Unhandled ---
           else {
-                              console.warn(`[Grok Extractor v12]   -> Skipping unhandled direct block type <${tagNameLower}>`, getElementLogInfo(block));
-                processedElements.add(block);
-            }
+              if (block.textContent?.trim()) {
+                  console.warn(`[Grok Extractor v12] Skipping unhandled direct block type <${tagNameLower}>`, getElementLogInfo(block));
+              }
+              processedElements.add(block);
+          }
         }); // End forEach loop over allElements
 
       // console.log("[Grok Extractor v12] Final assistant contentItems:", JSON.stringify(contentItems, null, 2));

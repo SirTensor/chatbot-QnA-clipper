@@ -1,6 +1,6 @@
 // Gemini conversation and share-page extraction.
 (function() {
-    if (window.geminiConfig && window.geminiConfig.version >= 60) { return; }
+    if (window.geminiConfig && window.geminiConfig.version >= 61) { return; }
 
     // --- Helper Functions ---
 
@@ -574,118 +574,38 @@
         if (!tableElement || tableElement.tagName.toLowerCase() !== 'table') {
             return null;
         }
-        // console.log("  -> [Table Processor v31] Processing table:", tableElement);
-
-        const markdownRows = [];
-        let columnCount = 0;
-        let headerRowCount = 0; // To count rows added for header/separator
-        let tbodyHeaderRow = null; // v30: To store the row if header is found in tbody
-
-        // Process Header (thead)
-        const thead = tableElement.querySelector(':scope > thead');
-        if (thead) {
-            const headerRow = thead.querySelector('tr');
-            if (headerRow) {
-                // Gemini uses 'td' elements in thead instead of 'th', so check both
-                const headerCells = Array.from(headerRow.querySelectorAll(':scope > th, :scope > td'));
-                columnCount = headerCells.length;
-                if (columnCount > 0) {
-                    const headerContent = headerCells.map(cell =>
-                        htmlToMarkdownWithGeminiMath(cell, { ignoreTags: ['table'] })
-                        .trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')
-                    );
-                    markdownRows.push(`| ${headerContent.join(' | ')} |`);
-                    markdownRows.push(`|${'---|'.repeat(columnCount)}`);
-                    headerRowCount = 2; // Header + Separator
-                    // console.log(`  -> [Table Processor v31] Header found in thead with ${columnCount} columns.`);
-                } else { } // console.log("  -> [Table Processor v31] thead row found but no 'th' or 'td' cells.");
-            } else { } // console.log("  -> [Table Processor v31] 'thead' found but no 'tr' inside.");
-        } else { } // console.log("  -> [Table Processor v31] No 'thead' found in table.");
-
-        // If no header found in thead, try tbody
-        const tbody = tableElement.querySelector(':scope > tbody');
-        if (columnCount === 0 && tbody) {
-            // console.log("  -> [Table Processor v31] Attempting to find header row in 'tbody'.");
-            const firstRow = tbody.querySelector(':scope > tr');
-            if (firstRow) {
-                // v30: Store the potential header row from tbody
-                tbodyHeaderRow = firstRow;
-                const potentialHeaderCells = Array.from(firstRow.querySelectorAll(':scope > th'));
-                if (potentialHeaderCells.length > 0) {
-                     columnCount = potentialHeaderCells.length;
-                     const headerContent = potentialHeaderCells.map(th =>
-                         htmlToMarkdownWithGeminiMath(th, { ignoreTags: ['table'] })
-                         .trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')
-                     );
-                     markdownRows.push(`| ${headerContent.join(' | ')} |`);
-                     markdownRows.push(`|${'---|'.repeat(columnCount)}`);
-                     headerRowCount = 2;
-                     // console.log(`  -> [Table Processor v31] Found 'th' header row in 'tbody' with ${columnCount} columns.`);
-                } else {
-                    const firstRowTds = Array.from(firstRow.querySelectorAll(':scope > td'));
-                    if (firstRowTds.length > 0) {
-                        columnCount = firstRowTds.length;
-                        const headerContent = firstRowTds.map(td =>
-                           htmlToMarkdownWithGeminiMath(td, { ignoreTags: ['table'] })
-                           .trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')
-                        );
-                        markdownRows.push(`| ${headerContent.join(' | ')} |`);
-                        markdownRows.push(`|${'---|'.repeat(columnCount)}`);
-                        headerRowCount = 2;
-                        console.warn(`  -> [Table Processor v31] Using first 'tbody' row with TDs as header (${columnCount} columns).`);
-                    }
-                }
+        // Both column headers and ordinary rows can mix row labels (th) and values (td).
+        const bodyRows = tableElement.querySelector(':scope > tbody')?.querySelectorAll(':scope > tr') || [];
+        const head = tableElement.querySelector(':scope > thead')?.querySelector(':scope > tr');
+        const header = head?.cells.length ? head : bodyRows[0];
+        const columnCount = header?.cells.length || 0;
+        if (!columnCount) {
+            if (tableElement.textContent?.trim()) {
+                console.warn("[Extractor v31 - Table] Table has no discernible header. Cannot generate Markdown.", getTableLogInfo(tableElement));
             }
-        }
-
-        // Abort if no header could be determined
-        if (columnCount === 0) {
-            console.warn("[Extractor v31 - Table] Table has no discernible header. Cannot generate Markdown.", getTableLogInfo(tableElement));
             return null;
         }
 
-        // Process Body (tbody)
-        if (tbody) {
-            const bodyRows = tbody.querySelectorAll(':scope > tr');
-            // console.log(`  -> [Table Processor v31] Processing ${bodyRows.length} rows in 'tbody'.`);
-            bodyRows.forEach((row, rowIndex) => {
-                // *** v30: ADDED CHECK ***: Skip the row if it was identified as the tbody header row
-                if (row === tbodyHeaderRow) {
-                    // console.log(`  -> [Table Processor v31] Skipping row ${rowIndex+1} as it was used as tbody header.`);
-                    return; // Skip this iteration
-                }
-
-                // Now, look for data cells (td) in the remaining rows
-                const cells = Array.from(row.querySelectorAll(':scope > td'));
-                if (cells.length === columnCount) {
-                    const cellContent = cells.map(td =>
-                        htmlToMarkdownWithGeminiMath(td, { ignoreTags: ['table'] })
-                        .trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')
-                    );
-                    markdownRows.push(`| ${cellContent.join(' | ')} |`);
-                } else {
-                    // This warning should now only appear for actual data rows with mismatched columns
-                    console.warn(`  -> [Table Processor v31] Data row ${rowIndex+1} skipped. Expected ${columnCount} 'td' cells, found ${cells.length}.`, {
-                        rowIndex: rowIndex + 1,
-                        expectedColumnCount: columnCount,
-                        actualCellCount: cells.length
-                    });
-                }
-            });
-        } else {
-            // console.log("  -> [Table Processor v31] No 'tbody' found in table.");
+        function formatRow(row) {
+            const values = Array.from(row.cells, cell =>
+                htmlToMarkdownWithGeminiMath(cell, { ignoreTags: ['table'] })
+                    .trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ')
+            );
+            return `| ${values.join(' | ')} |`;
         }
 
-        // Need header + separator (already counted in headerRowCount) + optional data rows
-        if (headerRowCount > 0) { // Check if header was successfully added
-             // console.log("  -> [Table Processor v31] Successfully generated Markdown table.");
-             // Ensure there's at least header + separator before joining
-             return markdownRows.length >= 2 ? markdownRows.join('\n') : null;
-        } else {
-             // This path shouldn't be reached if columnCount > 0 check passed, but added for safety
-             console.warn("  -> [Table Processor v31] Failed to generate valid Markdown (header processing failed).");
-             return null;
-        }
+        const markdownRows = [formatRow(header), `|${'---|'.repeat(columnCount)}`];
+        bodyRows.forEach((row, index) => {
+            if (row === header) return;
+            if (row.cells.length === columnCount) {
+                markdownRows.push(formatRow(row));
+            } else if (row.textContent?.trim()) {
+                console.warn("[Extractor v31 - Table] Data row skipped due to column count mismatch:", {
+                    rowIndex: index + 1, expectedColumnCount: columnCount, actualCellCount: row.cells.length
+                });
+            }
+        });
+        return markdownRows.join('\n');
     }
 
     // Locale-agnostic image detection helpers for Gemini attachments
@@ -753,7 +673,7 @@
     // --- Main Configuration Object ---
     const geminiConfig = {
         platformName: 'Gemini',
-        version: 60,
+        version: 61,
       selectors: {
         turnContainer: 'user-query, model-response, share-turn-viewer response-container',
         userMessageContainer: 'user-query', userText: '.query-text',

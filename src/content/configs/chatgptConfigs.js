@@ -1,6 +1,6 @@
 // ChatGPT supports both Markdown prose and the newer component renderer.
 (function() {
-    if (window.chatgptConfig?.version >= 46) return;
+    if (window.chatgptConfig?.version >= 47) return;
 
     // A file badge is distinct from the user upload card and web links.
     const FILE_CITATION_SELECTOR = [
@@ -883,10 +883,11 @@
         }
         if (title || code) {
             return { type: 'interactive_block', title: title || '[Interactive Block]', code: code, language: language };
-        } else {
-            console.error("[Extractor v30] Failed to extract title or code from interactive block:", getElementLogInfo(el));
-            return null;
         }
+        if (el.textContent?.trim()) {
+            console.error("[Extractor v30] Failed to extract title or code from interactive block:", getElementLogInfo(el));
+        }
+        return null;
      }
 
     function processTableToMarkdown(tableElement) { // Unchanged
@@ -941,7 +942,6 @@
 
              const tagNameLower = element.tagName.toLowerCase();
              const tableElement = getTableElement(element);
-             const isTableContainer = !!tableElement;
 
              const isStandardMdBlock = ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr'].includes(tagNameLower);
              let handledSeparately = false;
@@ -971,7 +971,9 @@
                 const tableMarkdown = getTableMarkdown(tableElement);
                 if (tableMarkdown) {
                     QAClipper.Utils.addTextItem(contentItems, tableMarkdown);
-                } else { console.warn("[Extractor v24] Failed to process table:", getTableLogInfo(tableElement)); }
+                } else if (tableElement.textContent?.trim()) {
+                    console.warn("[Extractor v24] Failed to process table:", getTableLogInfo(tableElement));
+                }
                 processedElements.add(element); // Add container
                 processedElements.add(tableElement); // Add table itself
                 element.querySelectorAll('*').forEach(child => processedElements.add(child)); // Mark all descendants
@@ -1006,17 +1008,11 @@
                      processedElements.add(element); // Mark element itself as processed
                  } else {
                      flushMdBlock(); // Flush any pending standard blocks
-                     // Handle unrecognized elements or containers not processed above
-                     if (!isTableContainer) { // Avoid double logging table containers
-                        console.warn(`  -> [Fallback Text]: Unhandled element: <${tagNameLower}>`, getElementLogInfo(element));
-                        const fallbackText = enhancedHtmlToMarkdown(element, { skipElementCheck: shouldSkipElement }).trim();
-                        if (fallbackText) {
-                            QAClipper.Utils.addTextItem(contentItems, fallbackText);
-                        }
-                        processedElements.add(element);
-                        // Mark children processed only if using fallback for the container
-                        element.querySelectorAll('*').forEach(child => processedElements.add(child));
-                     }
+                     // ChatGPT also renders ordinary answer text in div and span wrappers.
+                     const markdown = enhancedHtmlToMarkdown(element, { skipElementCheck: shouldSkipElement }).trim();
+                     if (markdown) QAClipper.Utils.addTextItem(contentItems, markdown);
+                     processedElements.add(element);
+                     element.querySelectorAll('*').forEach(child => processedElements.add(child));
                  }
              }
          });
@@ -1179,7 +1175,7 @@
     // --- Main Configuration Object ---
     const chatgptConfig = {
       platformName: 'ChatGPT',
-      version: 46,
+      version: 47,
       selectors: { // Updated selectors for new table structure
         turnContainer: 'article[data-testid^="conversation-turn-"], section[data-testid^="conversation-turn-"], [data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids]:not([data-testid^="conversation-turn-"] *), [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids]:not([data-testid^="conversation-turn-"] *)',
         turnContainerFallback: 'div[data-message-author-role]', // Fallback for edge cases without article wrapper

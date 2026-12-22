@@ -94,34 +94,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // Function to copy text to clipboard
 async function copyToClipboard(text) {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'absolute';
+  textarea.style.left = '-9999px';
+  document.body.appendChild(textarea);
+
   try {
-    // Create a textarea element
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    
-    // Make the textarea non-editable to avoid flashing
-    textarea.setAttribute('readonly', '');
-    
-    // Hide the element
-    textarea.style.position = 'absolute';
-    textarea.style.left = '-9999px';
-    
-    // Add to DOM
-    document.body.appendChild(textarea);
-    
     // Select the text
     textarea.select();
     textarea.setSelectionRange(0, textarea.value.length);
     
     // Execute the copy command
-    const success = document.execCommand('copy');
-    
-    // Clean up
+    return document.execCommand('copy');
+  } finally {
     document.body.removeChild(textarea);
-    
-    return success;
-  } catch (error) {
-    console.error('Clipboard operation failed:', error);
-    throw error;
   }
 }
